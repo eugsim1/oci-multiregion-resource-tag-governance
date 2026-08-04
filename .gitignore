@@ -1,0 +1,9 @@
+/bin/
+/.gocache/
+/.gomodcache/
+/.gopath/
+/reports/
+*.exe
+*.log
+*.tmp
+.DS_Store

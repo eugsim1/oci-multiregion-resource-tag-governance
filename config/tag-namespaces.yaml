@@ -1,0 +1,32 @@
+version: 1
+
+# OCI defined tags use Namespace.TagKey=Value. The requested categories are
+# therefore modeled as three enum-valued keys in one governance namespace.
+tag_namespaces:
+  - name: ResourceGovernance
+    description: Controlled values for OCI resource classification
+    # compartment_ocid: ocid1.tenancy.oc1..replace_me
+    tags:
+      - name: Environment
+        description: Resource deployment environment
+        enum_values:
+          - Non-Production
+          - Production
+          - Shared
+
+      - name: Application
+        description: Application or platform classification
+        enum_values:
+          - CRM
+          - Corebanking
+          - DigitalPlatform
+          - DataManagement
+          - Networking
+          - Devops
+          - Security
+
+      - name: Database
+        description: Database technology classification
+        enum_values:
+          - PostgreSQL
+          - Exadata

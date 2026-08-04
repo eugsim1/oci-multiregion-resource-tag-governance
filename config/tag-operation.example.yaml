@@ -1,0 +1,20 @@
+version: 1
+
+# Update merges only these keys and preserves every other existing tag.
+set:
+  defined:
+    ResourceGovernance:
+      Environment: Production
+      Application: CRM
+      Database: PostgreSQL
+  freeform:
+    ManagedBy: oci-resource-tag-governance
+
+# Delete removes only these exact keys and preserves all other tags.
+delete:
+  defined:
+    - ResourceGovernance.Environment
+    - ResourceGovernance.Application
+    - ResourceGovernance.Database
+  freeform:
+    - ManagedBy
