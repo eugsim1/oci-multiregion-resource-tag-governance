@@ -13,10 +13,10 @@ type fakeAdapter struct {
 	updates []model.ResourceState
 }
 
-func (*fakeAdapter) Kind() string          { return "compute" }
-func (*fakeAdapter) SearchTypes() []string { return []string{"instance"} }
-func (adapter *fakeAdapter) Get(_ context.Context, hit model.SearchHit) (model.ResourceState, error) {
-	return adapter.states[hit.OCID], nil
+func (*fakeAdapter) Kind() string            { return "compute" }
+func (*fakeAdapter) ResourceTypes() []string { return []string{"instance"} }
+func (adapter *fakeAdapter) Get(_ context.Context, target model.ResourceTarget) (model.ResourceState, error) {
+	return adapter.states[target.OCID], nil
 }
 func (adapter *fakeAdapter) Update(
 	_ context.Context,
@@ -96,10 +96,26 @@ func TestLoadStatesRejectsTerminalResource(t *testing.T) {
 		LifecycleState: "TERMINATED",
 	}
 	adapter := &fakeAdapter{states: map[string]model.ResourceState{state.OCID: state}}
-	states, failures := LoadStates(context.Background(), adapter, []model.SearchHit{{
+	states, failures := LoadStates(context.Background(), adapter, []model.ResourceTarget{{
 		OCID: state.OCID, Region: state.Region, ResourceType: state.ResourceType,
 	}}, "update", true, 1)
 	if len(states) != 0 || len(failures) != 1 || failures[0].Status != "failed-preflight" {
 		t.Fatalf("terminal preflight result: states=%#v failures=%#v", states, failures)
+	}
+}
+
+func TestTargetsFromRollbackUsesExactResourcesWithoutCompartmentScope(t *testing.T) {
+	document := model.RollbackDocument{Resources: []model.ResourceState{{
+		OCID:            "ocid1.instance.oc1.eu-frankfurt-1.test",
+		Region:          "eu-frankfurt-1",
+		ResourceType:    "instance",
+		CompartmentOCID: "ocid1.compartment.oc1..test",
+	}}}
+	targets, states, err := TargetsFromRollback(document, &fakeAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || len(states) != 1 || targets[0].OCID != document.Resources[0].OCID {
+		t.Fatalf("unexpected rollback targets: %#v %#v", targets, states)
 	}
 }

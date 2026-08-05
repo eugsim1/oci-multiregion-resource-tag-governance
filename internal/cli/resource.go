@@ -21,25 +21,22 @@ import (
 type AdapterFactory func(*ociruntime.Runtime) manager.Adapter
 
 type resourceOptions struct {
-	operation          string
-	masterCompartment  string
-	tagFile            string
-	rollbackFile       string
-	dryRun             bool
-	execute            bool
-	confirmTenancy     string
-	auth               string
-	configFile         string
-	profile            string
-	region             string
-	includeRegions     string
-	excludeRegions     string
-	includeDescendants bool
-	parallelism        int
-	pageSize           int
-	maxResources       int
-	conflictRetries    int
-	outputDirectory    string
+	operation       string
+	targetFile      string
+	definedTagsFile string
+	tagFile         string
+	rollbackFile    string
+	dryRun          bool
+	execute         bool
+	confirmTenancy  string
+	auth            string
+	configFile      string
+	profile         string
+	region          string
+	parallelism     int
+	maxResources    int
+	conflictRetries int
+	outputDirectory string
 }
 
 func RunResource(
@@ -72,15 +69,6 @@ func RunResource(
 		return fmt.Errorf("--confirm-tenancy must exactly match the authenticated tenancy OCID %s", runtime.TenancyOCID())
 	}
 
-	regions, err := runtime.SelectRegions(splitCSV(options.includeRegions), splitCSV(options.excludeRegions))
-	if err != nil {
-		return err
-	}
-	scope, err := runtime.ResolveCompartmentScope(ctx, options.masterCompartment, options.includeDescendants)
-	if err != nil {
-		return err
-	}
-
 	started := time.Now().UTC()
 	paths, err := report.Prepare(options.outputDirectory, adapter.Kind(), started)
 	if err != nil {
@@ -88,7 +76,7 @@ func RunResource(
 	}
 
 	var manifest model.TagManifest
-	var hits []model.SearchHit
+	var targets []model.ResourceTarget
 	rollbackTargets := map[string]model.ResourceState{}
 	if options.operation == "rollback" {
 		document, loadErr := report.LoadRollback(options.rollbackFile)
@@ -101,42 +89,49 @@ func RunResource(
 		if document.ResourceKind != adapter.Kind() {
 			return fmt.Errorf("rollback resource kind %q does not match %q", document.ResourceKind, adapter.Kind())
 		}
-		hits, rollbackTargets, err = manager.HitsFromRollback(document, adapter, regions, scope)
+		targets, rollbackTargets, err = manager.TargetsFromRollback(document, adapter)
 	} else {
-		manifest, err = config.LoadTagManifest(options.tagFile)
+		if options.definedTagsFile != "" {
+			manifest, err = config.LoadDefinedTagUpdates(options.definedTagsFile)
+		} else {
+			manifest, err = config.LoadTagManifest(options.tagFile)
+		}
 		if err == nil {
 			err = config.ValidateForOperation(manifest, options.operation)
 		}
 		if err == nil {
-			hits, err = manager.Discover(ctx, runtime, adapter, regions, scope, options.pageSize, options.parallelism)
+			targets, err = config.LoadTargets(options.targetFile, adapter.ResourceTypes())
 		}
 	}
 	if err != nil {
 		return err
 	}
-	if len(hits) > options.maxResources {
-		return fmt.Errorf("discovered %d resources, exceeding --max-resources=%d", len(hits), options.maxResources)
+	regions, err := runtime.SelectRegions(targetRegions(targets), nil)
+	if err != nil {
+		return fmt.Errorf("validate target regions: %w", err)
+	}
+	if len(targets) > options.maxResources {
+		return fmt.Errorf("target file contains %d resources, exceeding --max-resources=%d", len(targets), options.maxResources)
 	}
 
 	states, preflightFailures := manager.LoadStates(
-		ctx, adapter, hits, options.operation, options.dryRun, options.parallelism,
+		ctx, adapter, targets, options.operation, options.dryRun, options.parallelism,
 	)
 	rollback := model.RollbackDocument{
-		Version:               1,
-		CreatedAt:             time.Now().UTC(),
-		ResourceKind:          adapter.Kind(),
-		TenancyOCID:           runtime.TenancyOCID(),
-		MasterCompartmentOCID: options.masterCompartment,
-		ScopeCompartmentOCIDs: append([]string(nil), scope...),
-		Regions:               append([]string(nil), regions...),
-		Resources:             states,
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+		ResourceKind: adapter.Kind(),
+		TenancyOCID:  runtime.TenancyOCID(),
+		TargetFile:   options.targetFile,
+		Regions:      append([]string(nil), regions...),
+		Resources:    states,
 	}
 	if err := report.WriteRollback(paths.Rollback, rollback); err != nil {
 		return err
 	}
 
 	if len(preflightFailures) > 0 {
-		if err := finishReports(paths, started, adapter.Kind(), options, runtime.TenancyOCID(), scope, regions, preflightFailures); err != nil {
+		if err := finishReports(paths, started, adapter.Kind(), options, runtime.TenancyOCID(), regions, preflightFailures); err != nil {
 			return err
 		}
 		return fmt.Errorf("preflight failed for %d resource(s); no resource was changed; see %s", len(preflightFailures), paths.CSV)
@@ -150,11 +145,11 @@ func RunResource(
 		Manifest:        manifest,
 		RollbackTargets: rollbackTargets,
 	})
-	if err := finishReports(paths, started, adapter.Kind(), options, runtime.TenancyOCID(), scope, regions, changes); err != nil {
+	if err := finishReports(paths, started, adapter.Kind(), options, runtime.TenancyOCID(), regions, changes); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Resource kind: %s\nOperation: %s\nDry run: %t\nResources: %d\nCSV report: %s\nRollback: %s\nSummary: %s\n",
-		adapter.Kind(), options.operation, options.dryRun, len(changes), paths.CSV, paths.Rollback, paths.Summary)
+	fmt.Fprintf(stdout, "Resource kind: %s\nOperation: %s\nDry run: %t\nTarget file: %s\nResources: %d\nCSV report: %s\nRollback: %s\nSummary: %s\n",
+		adapter.Kind(), options.operation, options.dryRun, options.targetFile, len(changes), paths.CSV, paths.Rollback, paths.Summary)
 	return applyErr
 }
 
@@ -163,8 +158,9 @@ func parseResourceFlags(program string, args []string, stderr io.Writer) (resour
 	set := flag.NewFlagSet(program, flag.ContinueOnError)
 	set.SetOutput(stderr)
 	set.StringVar(&options.operation, "operation", "update", "update, delete, or rollback")
-	set.StringVar(&options.masterCompartment, "master-compartment", "", "master compartment OCID; scope also includes its siblings")
-	set.StringVar(&options.tagFile, "tag-file", "config/tag-operation.example.yaml", "YAML manifest for update/delete")
+	set.StringVar(&options.targetFile, "target-file", "", "line-oriented exact resource OCID allow-list for update/delete")
+	set.StringVar(&options.definedTagsFile, "defined-tags-file", "", "line-oriented Namespace.Key=Value assignments for update")
+	set.StringVar(&options.tagFile, "tag-file", "", "legacy YAML manifest for update/delete")
 	set.StringVar(&options.rollbackFile, "rollback-file", "", "rollback JSON created by an earlier run")
 	set.BoolVar(&options.dryRun, "dry-run", true, "plan and report without changing OCI")
 	set.BoolVar(&options.execute, "execute", false, "required together with --dry-run=false")
@@ -173,11 +169,7 @@ func parseResourceFlags(program string, args []string, stderr io.Writer) (resour
 	set.StringVar(&options.configFile, "config-file", "~/.oci/config", "OCI CLI/API-key config path")
 	set.StringVar(&options.profile, "profile", "DEFAULT", "OCI config profile")
 	set.StringVar(&options.region, "region", "", "bootstrap region override")
-	set.StringVar(&options.includeRegions, "include-regions", "", "comma-separated subscribed regions; empty means all READY regions")
-	set.StringVar(&options.excludeRegions, "exclude-regions", "", "comma-separated regions to exclude")
-	set.BoolVar(&options.includeDescendants, "include-descendants", false, "include descendants below the siblings' common parent")
-	set.IntVar(&options.parallelism, "parallelism", 8, "concurrent regional/API workers (1-32)")
-	set.IntVar(&options.pageSize, "page-size", 1000, "OCI Search page size (1-1000)")
+	set.IntVar(&options.parallelism, "parallelism", 8, "concurrent API workers (1-32)")
 	set.IntVar(&options.maxResources, "max-resources", 10000, "safety limit on resources in one run")
 	set.IntVar(&options.conflictRetries, "conflict-retries", 3, "ETag conflict attempts (1-10)")
 	set.StringVar(&options.outputDirectory, "output-dir", "reports", "root directory for timestamped reports")
@@ -194,11 +186,29 @@ func validateResourceOptions(options resourceOptions) error {
 	if options.operation != "update" && options.operation != "delete" && options.operation != "rollback" {
 		return fmt.Errorf("--operation must be update, delete, or rollback")
 	}
-	if strings.TrimSpace(options.masterCompartment) == "" {
-		return fmt.Errorf("--master-compartment is required")
-	}
-	if options.operation == "rollback" && strings.TrimSpace(options.rollbackFile) == "" {
-		return fmt.Errorf("--rollback-file is required for rollback")
+	if options.operation == "rollback" {
+		if strings.TrimSpace(options.rollbackFile) == "" {
+			return fmt.Errorf("--rollback-file is required for rollback")
+		}
+		if options.targetFile != "" || options.definedTagsFile != "" || options.tagFile != "" {
+			return fmt.Errorf("rollback reads its exact targets and tag maps from --rollback-file; do not supply target/tag files")
+		}
+	} else {
+		if strings.TrimSpace(options.targetFile) == "" {
+			return fmt.Errorf("--target-file is required for update/delete")
+		}
+		if options.operation == "update" {
+			if (options.definedTagsFile == "") == (options.tagFile == "") {
+				return fmt.Errorf("update requires exactly one of --defined-tags-file or --tag-file")
+			}
+		} else {
+			if options.definedTagsFile != "" {
+				return fmt.Errorf("delete requires --tag-file; --defined-tags-file only describes update values")
+			}
+			if options.tagFile == "" {
+				return fmt.Errorf("delete requires --tag-file")
+			}
+		}
 	}
 	if !options.dryRun && !options.execute {
 		return fmt.Errorf("execution requires both --dry-run=false and --execute")
@@ -208,9 +218,6 @@ func validateResourceOptions(options resourceOptions) error {
 	}
 	if options.parallelism < 1 || options.parallelism > 32 {
 		return fmt.Errorf("--parallelism must be between 1 and 32")
-	}
-	if options.pageSize < 1 || options.pageSize > 1000 {
-		return fmt.Errorf("--page-size must be between 1 and 1000")
 	}
 	if options.maxResources < 1 {
 		return fmt.Errorf("--max-resources must be positive")
@@ -227,7 +234,6 @@ func finishReports(
 	kind string,
 	options resourceOptions,
 	tenancy string,
-	scope []string,
 	regions []string,
 	changes []model.Change,
 ) error {
@@ -235,30 +241,32 @@ func finishReports(
 		return err
 	}
 	return report.WriteSummary(paths.Summary, model.RunSummary{
-		Version:               1,
-		StartedAt:             started,
-		CompletedAt:           time.Now().UTC(),
-		ResourceKind:          kind,
-		Operation:             options.operation,
-		DryRun:                options.dryRun,
-		TenancyOCID:           tenancy,
-		MasterCompartmentOCID: options.masterCompartment,
-		ScopeCompartmentOCIDs: append([]string(nil), scope...),
-		Regions:               append([]string(nil), regions...),
-		Counts:                report.Counts(changes),
-		CSVReport:             paths.CSV,
-		RollbackFile:          paths.Rollback,
+		Version:      1,
+		StartedAt:    started,
+		CompletedAt:  time.Now().UTC(),
+		ResourceKind: kind,
+		Operation:    options.operation,
+		DryRun:       options.dryRun,
+		TenancyOCID:  tenancy,
+		TargetFile:   options.targetFile,
+		Regions:      append([]string(nil), regions...),
+		Counts:       report.Counts(changes),
+		CSVReport:    paths.CSV,
+		RollbackFile: paths.Rollback,
 	})
 }
 
-func splitCSV(value string) []string {
-	var result []string
-	for _, item := range strings.Split(value, ",") {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			result = append(result, trimmed)
+func targetRegions(targets []model.ResourceTarget) []string {
+	seen := map[string]struct{}{}
+	var regions []string
+	for _, target := range targets {
+		if _, duplicate := seen[target.Region]; duplicate {
+			continue
 		}
+		seen[target.Region] = struct{}{}
+		regions = append(regions, target.Region)
 	}
-	return result
+	return regions
 }
 
 func expandHome(path string) string {

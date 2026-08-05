@@ -24,6 +24,7 @@ tag_namespaces:
           - Networking
           - Devops
           - Security
+          - TenancyAdmin
 
       - name: Database
         description: Database technology classification

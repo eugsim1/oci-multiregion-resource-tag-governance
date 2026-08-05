@@ -20,20 +20,20 @@ func New(runtime *ociruntime.Runtime) *Adapter {
 
 func (*Adapter) Kind() string { return "compute" }
 
-func (*Adapter) SearchTypes() []string { return []string{"instance"} }
+func (*Adapter) ResourceTypes() []string { return []string{"instance"} }
 
-func (a *Adapter) Get(ctx context.Context, hit model.SearchHit) (model.ResourceState, error) {
-	client, err := a.runtime.ComputeClient(hit.Region)
+func (a *Adapter) Get(ctx context.Context, target model.ResourceTarget) (model.ResourceState, error) {
+	client, err := a.runtime.ComputeClient(target.Region)
 	if err != nil {
 		return model.ResourceState{}, err
 	}
-	response, err := client.GetInstance(ctx, core.GetInstanceRequest{InstanceId: common.String(hit.OCID)})
+	response, err := client.GetInstance(ctx, core.GetInstanceRequest{InstanceId: common.String(target.OCID)})
 	if err != nil {
-		return model.ResourceState{}, fmt.Errorf("get Compute instance %s: %w", hit.OCID, err)
+		return model.ResourceState{}, fmt.Errorf("get Compute instance %s: %w", target.OCID, err)
 	}
 	return model.ResourceState{
 		OCID:            value(response.Id),
-		Region:          hit.Region,
+		Region:          target.Region,
 		ResourceType:    "instance",
 		DisplayName:     value(response.DisplayName),
 		CompartmentOCID: value(response.CompartmentId),

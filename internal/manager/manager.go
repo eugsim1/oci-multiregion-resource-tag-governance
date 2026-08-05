@@ -16,14 +16,10 @@ import (
 
 var ErrConflict = errors.New("optimistic concurrency conflict")
 
-type DiscoveryAPI interface {
-	SearchRegion(ctx context.Context, region string, resourceTypes []string, pageSize int) ([]model.SearchHit, error)
-}
-
 type Adapter interface {
 	Kind() string
-	SearchTypes() []string
-	Get(ctx context.Context, hit model.SearchHit) (model.ResourceState, error)
+	ResourceTypes() []string
+	Get(ctx context.Context, target model.ResourceTarget) (model.ResourceState, error)
 	Update(
 		ctx context.Context,
 		state model.ResourceState,
@@ -41,115 +37,33 @@ type ApplyOptions struct {
 	RollbackTargets map[string]model.ResourceState
 }
 
-func Discover(
-	ctx context.Context,
-	api DiscoveryAPI,
-	adapter Adapter,
-	regions []string,
-	compartmentScope []string,
-	pageSize int,
-	parallelism int,
-) ([]model.SearchHit, error) {
-	if len(regions) == 0 {
-		return nil, fmt.Errorf("at least one region is required")
-	}
-	scope := map[string]struct{}{}
-	for _, ocid := range compartmentScope {
-		scope[ocid] = struct{}{}
-	}
-	if parallelism < 1 {
-		parallelism = 1
-	}
-	if parallelism > len(regions) {
-		parallelism = len(regions)
-	}
-	type result struct {
-		region string
-		hits   []model.SearchHit
-		err    error
-	}
-	jobs := make(chan string)
-	results := make(chan result, len(regions))
-	var workers sync.WaitGroup
-	for i := 0; i < parallelism; i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for region := range jobs {
-				hits, err := api.SearchRegion(ctx, region, adapter.SearchTypes(), pageSize)
-				results <- result{region: region, hits: hits, err: err}
-			}
-		}()
-	}
-	for _, region := range regions {
-		jobs <- region
-	}
-	close(jobs)
-	workers.Wait()
-	close(results)
-
-	seen := map[string]struct{}{}
-	var hits []model.SearchHit
-	for result := range results {
-		if result.err != nil {
-			return nil, fmt.Errorf("region %s: %w", result.region, result.err)
-		}
-		for _, hit := range result.hits {
-			if hit.OCID == "" {
-				continue
-			}
-			if _, included := scope[hit.CompartmentOCID]; !included {
-				continue
-			}
-			key := stateKey(hit.Region, hit.ResourceType, hit.OCID)
-			if _, duplicate := seen[key]; duplicate {
-				continue
-			}
-			seen[key] = struct{}{}
-			hits = append(hits, hit)
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Region != hits[j].Region {
-			return hits[i].Region < hits[j].Region
-		}
-		if hits[i].ResourceType != hits[j].ResourceType {
-			return hits[i].ResourceType < hits[j].ResourceType
-		}
-		return hits[i].OCID < hits[j].OCID
-	})
-	return hits, nil
-}
-
-func HitsFromRollback(
+func TargetsFromRollback(
 	document model.RollbackDocument,
 	adapter Adapter,
-	regions []string,
-	compartmentScope []string,
-) ([]model.SearchHit, map[string]model.ResourceState, error) {
+) ([]model.ResourceTarget, map[string]model.ResourceState, error) {
 	allowedTypes := map[string]struct{}{}
-	for _, resourceType := range adapter.SearchTypes() {
+	for _, resourceType := range adapter.ResourceTypes() {
 		allowedTypes[strings.ToLower(resourceType)] = struct{}{}
 	}
-	allowedRegions := stringSet(regions)
-	allowedCompartments := stringSet(compartmentScope)
 	targets := map[string]model.ResourceState{}
-	var hits []model.SearchHit
+	seenOCIDs := map[string]struct{}{}
+	var resourceTargets []model.ResourceTarget
 	for _, state := range document.Resources {
 		resourceType := strings.ToLower(state.ResourceType)
 		if _, allowed := allowedTypes[resourceType]; !allowed {
-			continue
+			return nil, nil, fmt.Errorf("rollback resource %s has unsupported type %q for %s", state.OCID, state.ResourceType, adapter.Kind())
 		}
-		if _, allowed := allowedRegions[state.Region]; !allowed {
-			continue
+		if strings.TrimSpace(state.OCID) == "" || strings.TrimSpace(state.Region) == "" {
+			return nil, nil, fmt.Errorf("rollback contains a resource with an empty OCID or region")
 		}
-		if _, allowed := allowedCompartments[state.CompartmentOCID]; !allowed {
-			return nil, nil, fmt.Errorf("rollback resource %s is outside the current compartment scope", state.OCID)
+		if _, duplicate := seenOCIDs[state.OCID]; duplicate {
+			return nil, nil, fmt.Errorf("rollback contains duplicate resource %s", state.OCID)
 		}
+		seenOCIDs[state.OCID] = struct{}{}
 		key := stateKey(state.Region, resourceType, state.OCID)
 		state.ResourceType = resourceType
 		targets[key] = state
-		hits = append(hits, model.SearchHit{
+		resourceTargets = append(resourceTargets, model.ResourceTarget{
 			OCID:            state.OCID,
 			Region:          state.Region,
 			ResourceType:    resourceType,
@@ -158,16 +72,25 @@ func HitsFromRollback(
 			LifecycleState:  state.LifecycleState,
 		})
 	}
-	if len(hits) == 0 {
-		return nil, nil, fmt.Errorf("rollback file contains no resources matching %s and the selected scope", adapter.Kind())
+	if len(resourceTargets) == 0 {
+		return nil, nil, fmt.Errorf("rollback file contains no resources for %s", adapter.Kind())
 	}
-	return hits, targets, nil
+	sort.Slice(resourceTargets, func(i, j int) bool {
+		if resourceTargets[i].Region != resourceTargets[j].Region {
+			return resourceTargets[i].Region < resourceTargets[j].Region
+		}
+		if resourceTargets[i].ResourceType != resourceTargets[j].ResourceType {
+			return resourceTargets[i].ResourceType < resourceTargets[j].ResourceType
+		}
+		return resourceTargets[i].OCID < resourceTargets[j].OCID
+	})
+	return resourceTargets, targets, nil
 }
 
 func LoadStates(
 	ctx context.Context,
 	adapter Adapter,
-	hits []model.SearchHit,
+	targets []model.ResourceTarget,
 	operation string,
 	dryRun bool,
 	parallelism int,
@@ -175,11 +98,11 @@ func LoadStates(
 	if parallelism < 1 {
 		parallelism = 1
 	}
-	if parallelism > len(hits) {
-		parallelism = len(hits)
+	if parallelism > len(targets) {
+		parallelism = len(targets)
 	}
-	states := make([]model.ResourceState, len(hits))
-	changes := make([]model.Change, len(hits))
+	states := make([]model.ResourceState, len(targets))
+	changes := make([]model.Change, len(targets))
 	jobs := make(chan int)
 	var workers sync.WaitGroup
 	for i := 0; i < parallelism; i++ {
@@ -187,18 +110,18 @@ func LoadStates(
 		go func() {
 			defer workers.Done()
 			for index := range jobs {
-				hit := hits[index]
-				state, err := adapter.Get(ctx, hit)
+				target := targets[index]
+				state, err := adapter.Get(ctx, target)
 				if err != nil {
 					changes[index] = model.Change{
 						TimestampUTC:    time.Now().UTC(),
 						Operation:       operation,
 						DryRun:          dryRun,
-						ResourceType:    hit.ResourceType,
-						OCID:            hit.OCID,
-						DisplayName:     hit.DisplayName,
-						Region:          hit.Region,
-						CompartmentOCID: hit.CompartmentOCID,
+						ResourceType:    target.ResourceType,
+						OCID:            target.OCID,
+						DisplayName:     target.DisplayName,
+						Region:          target.Region,
+						CompartmentOCID: target.CompartmentOCID,
 						Status:          "failed-preflight",
 						Error:           err.Error(),
 					}
@@ -225,7 +148,7 @@ func LoadStates(
 			}
 		}()
 	}
-	for index := range hits {
+	for index := range targets {
 		jobs <- index
 	}
 	close(jobs)
@@ -325,7 +248,7 @@ func applyOne(
 		}
 		if err := adapter.Update(ctx, current, afterDefined, afterFreeform); err != nil {
 			if errors.Is(err, ErrConflict) && attempt+1 < options.ConflictRetries {
-				refreshed, getErr := adapter.Get(ctx, model.SearchHit{
+				refreshed, getErr := adapter.Get(ctx, model.ResourceTarget{
 					OCID:            current.OCID,
 					Region:          current.Region,
 					ResourceType:    current.ResourceType,
@@ -376,14 +299,6 @@ func targetTags(
 
 func stateKey(region, resourceType, ocid string) string {
 	return strings.ToLower(region) + "|" + strings.ToLower(resourceType) + "|" + ocid
-}
-
-func stringSet(values []string) map[string]struct{} {
-	result := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		result[value] = struct{}{}
-	}
-	return result
 }
 
 func isTerminal(state string) bool {

@@ -1,0 +1,2 @@
+# Test-only OCID. Replace it with a real Autonomous Database OCID.
+ocid1.autonomousdatabase.oc1.eu-frankfurt-1.testadb01

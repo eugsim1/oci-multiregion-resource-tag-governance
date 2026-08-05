@@ -20,22 +20,22 @@ func New(runtime *ociruntime.Runtime) *Adapter {
 
 func (*Adapter) Kind() string { return "autonomous-database" }
 
-func (*Adapter) SearchTypes() []string { return []string{"autonomousdatabase"} }
+func (*Adapter) ResourceTypes() []string { return []string{"autonomousdatabase"} }
 
-func (a *Adapter) Get(ctx context.Context, hit model.SearchHit) (model.ResourceState, error) {
-	client, err := a.runtime.DatabaseClient(hit.Region)
+func (a *Adapter) Get(ctx context.Context, target model.ResourceTarget) (model.ResourceState, error) {
+	client, err := a.runtime.DatabaseClient(target.Region)
 	if err != nil {
 		return model.ResourceState{}, err
 	}
 	response, err := client.GetAutonomousDatabase(ctx, database.GetAutonomousDatabaseRequest{
-		AutonomousDatabaseId: common.String(hit.OCID),
+		AutonomousDatabaseId: common.String(target.OCID),
 	})
 	if err != nil {
-		return model.ResourceState{}, fmt.Errorf("get Autonomous Database %s: %w", hit.OCID, err)
+		return model.ResourceState{}, fmt.Errorf("get Autonomous Database %s: %w", target.OCID, err)
 	}
 	return model.ResourceState{
 		OCID:            value(response.Id),
-		Region:          hit.Region,
+		Region:          target.Region,
 		ResourceType:    "autonomousdatabase",
 		DisplayName:     value(response.DisplayName),
 		CompartmentOCID: value(response.CompartmentId),

@@ -1,0 +1,5 @@
+# Test-only mixed network OCIDs. Replace them with real targets.
+ocid1.vcn.oc1.eu-frankfurt-1.testvcn01
+ocid1.subnet.oc1.eu-frankfurt-1.testsubnet01
+ocid1.securitylist.oc1.eu-frankfurt-1.testsecuritylist01
+ocid1.networksecuritygroup.oc1.eu-frankfurt-1.testnsg01

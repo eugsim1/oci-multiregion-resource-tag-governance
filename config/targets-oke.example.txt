@@ -1,0 +1,2 @@
+# Test-only OCID. OCI OKE cluster OCIDs use the "cluster" OCID type.
+ocid1.cluster.oc1.eu-frankfurt-1.testcluster01

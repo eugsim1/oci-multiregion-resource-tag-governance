@@ -1,69 +1,114 @@
 # OCI Multiregion Resource Tag Governance
 
-A Go 1.24 command-line suite for governing OCI defined/free-form tags across subscribed regions. It discovers resources with OCI Search, obtains authoritative current tags from each service API, preserves unrelated tags, creates timestamped before/after CSV reports, and writes exact rollback JSON before any resource mutation.
+A Go 1.24 command-line suite for applying, deleting, and rolling back OCI tags on an exact file-based resource allow-list. Resource managers do **not** use OCI Search and do not require a compartment OCID. Each target is read directly with its regional service API before any update, unrelated existing tags are preserved, and a complete rollback snapshot is written before mutation.
 
-The five independent Linux binaries are:
+The five independent binaries are:
 
 | Binary | Scope |
 |---|---|
 | `namespace-manager` | Create/reconcile or cascade-delete defined tag namespaces and enum-valued tag definitions from YAML |
 | `compute-tag-manager` | Compute instances (`instance`) |
 | `adb-tag-manager` | Autonomous Databases (`autonomousdatabase`) |
-| `network-tag-manager` | VCNs, subnets, security lists, and NSGs (`vcn`, `subnet`, `securitylist`, `networksecuritygroup`) |
-| `oke-tag-manager` | OKE clusters (`clusterscluster`) |
+| `network-tag-manager` | VCNs, subnets, security lists, and NSGs |
+| `oke-tag-manager` | OKE clusters (`clusterscluster`; OCID type `cluster`) |
 
-`--dry-run=true` is the default. A real change requires all three controls: `--dry-run=false`, `--execute`, and an exact `--confirm-tenancy` value.
+`--dry-run=true` is the default. A real change requires `--dry-run=false`, `--execute`, and an exact `--confirm-tenancy` value.
 
 > [!IMPORTANT]
 > This is an independent personal project, not an Oracle product. It is not supported or endorsed by Oracle and may contain errors or inaccuracies. Read [DISCLAIMER.md](DISCLAIMER.md), test in non-production, and use it at your own risk.
 
-## OCI architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    U["Linux operator or OCI Compute runner"] --> A["API-key auth or instance principal"]
-    A --> IAM["OCI IAM / Identity home region"]
-    A --> SRCH["OCI Search API in each subscribed region"]
-    IAM --> SCOPE["Master compartment + direct siblings<br/>optional descendant subtrees"]
-    SRCH --> SCOPE
-    SCOPE --> POOL["Bounded Go worker pool"]
-    POOL --> GET["Authoritative service GET + ETag"]
-    GET --> SNAP["Pre-change rollback.json"]
+    U["Operator or OCI Compute runner"] --> AUTH["API-key auth or instance principal"]
+    TARGETS["Exact target file<br/>one OCID per line"] --> ENGINE["Guarded bounded worker pool"]
+    TAGS["Defined-tag file<br/>Namespace.Key=Value"] --> ENGINE
+    AUTH --> ENGINE
+    ENGINE --> REGION["Validate READY target regions"]
+    REGION --> GET["Authoritative regional service GET + ETag"]
+    GET --> SNAP["Write complete rollback.json"]
     SNAP --> PLAN{"Dry run?"}
-    PLAN -->|Yes| CSV["Timestamped CSV + summary"]
-    PLAN -->|No| API["Compute / Database / VCN / OKE update API"]
-    API --> CSV
+    PLAN -->|Yes| REPORT["changes.csv + summary.json"]
+    PLAN -->|No| UPDATE["Regional service Update API<br/>merged complete tag maps"]
+    UPDATE --> REPORT
 ```
 
-The editable diagram is [docs/architecture/oci-architecture.drawio](docs/architecture/oci-architecture.drawio), with a rendered copy at [docs/architecture/oci-architecture.png](docs/architecture/oci-architecture.png). The detailed software design is in [docs/SDD.md](docs/SDD.md).
+The editable diagram is [docs/architecture/oci-architecture.drawio](docs/architecture/oci-architecture.drawio), with a rendered copy at [docs/architecture/oci-architecture.png](docs/architecture/oci-architecture.png). The detailed design is in [docs/SDD.md](docs/SDD.md).
 
-## Important OCI tag model
+The local source path used to prepare this release, together with its portability, security, and Oracle disclaimers, is recorded in [CURRENT_CODE_DIRECTORY.md](CURRENT_CODE_DIRECTORY.md).
 
-OCI defined tags are addressed as `Namespace.TagKey=Value`. The requested content is supplied as one namespace named `ResourceGovernance` with three enum-valued keys:
+## Target file format
+
+Every update or delete run requires `--target-file`. Blank lines and lines beginning with `#` are ignored. Three line formats are supported:
+
+```text
+# Preferred when the OCID contains its full regional identifier:
+ocid1.instance.oc1.eu-frankfurt-1.testcompute01
+
+# Explicit region for a legacy or nonstandard OCID:
+eu-frankfurt-1,ocid1.instance.oc1.eu-frankfurt-1.testcompute02
+
+# Explicit region and resource type:
+eu-frankfurt-1,instance,ocid1.instance.oc1.eu-frankfurt-1.testcompute03
+```
+
+The file is an exact allow-list:
+
+- OCI Search is never called.
+- A compartment OCID is not a command-line input.
+- Duplicate OCIDs fail validation.
+- An unsupported or mismatched OCID type fails validation.
+- Every target region must be a `READY` subscription in the authenticated tenancy.
+- The authoritative GET response records the real compartment in reports and rollback data.
+
+Examples are supplied for each executable:
+
+- [config/targets-compute.example.txt](config/targets-compute.example.txt)
+- [config/targets-adb.example.txt](config/targets-adb.example.txt)
+- [config/targets-network.example.txt](config/targets-network.example.txt)
+- [config/targets-oke.example.txt](config/targets-oke.example.txt)
+
+The example OCIDs are test-only and must be replaced.
+
+## Defined-tag update file
+
+`--defined-tags-file` reads one defined-tag assignment per line:
+
+```text
+# Namespace.Key=Value
+ResourceGovernance.Application=TenancyAdmin
+ResourceGovernance.Environment=Production
+```
+
+Rules:
+
+- Blank lines and `#` comments are ignored.
+- The first `=` separates the tag reference from its value, so a value may contain additional `=` characters.
+- Duplicate namespace/key assignments, including case-only duplicates, are rejected.
+- Only listed defined tags are overlaid.
+- Every other existing defined tag and every existing free-form tag is preserved.
+
+See [config/defined-tags.example.txt](config/defined-tags.example.txt). The legacy YAML `--tag-file` remains available for update and delete operations, but it is mutually exclusive with `--defined-tags-file` during update.
+
+## Included tag definition
+
+[config/tag-namespaces.yaml](config/tag-namespaces.yaml) defines:
 
 - `ResourceGovernance.Environment`: `Non-Production`, `Production`, `Shared`
-- `ResourceGovernance.Application`: `CRM`, `Corebanking`, `DigitalPlatform`, `DataManagement`, `Networking`, `Devops`, `Security`
+- `ResourceGovernance.Application`: `CRM`, `Corebanking`, `DigitalPlatform`, `DataManagement`, `Networking`, `Devops`, `Security`, `TenancyAdmin`
 - `ResourceGovernance.Database`: `PostgreSQL`, `Exadata`
 
-Edit [config/tag-namespaces.yaml](config/tag-namespaces.yaml) if your organization needs multiple namespaces. The file supports any number of namespaces and definitions.
+The namespace and tag key must already exist before a resource update. When `Application` uses an enum validator, `TenancyAdmin` must be an allowed value.
 
-## Compartment scope
+## Prerequisites and build
 
-Pass the master compartment OCID with `--master-compartment`. If the master is `Team-B` below parent `Business-Unit`, the default scope is every active direct child of `Business-Unit`: `Team-B` and all its siblings. The common parent itself is not included.
-
-With `--include-descendants`, descendants below all those siblings are also included. If the tenancy root OCID is the master, the scope is the root plus its active child compartments; the flag adds their descendant tree.
-
-Discovery still depends on the caller's IAM access. The tool applies an exact compartment allow-list after Search results, so a broad Search response cannot expand the requested scope.
-
-## Prerequisites
-
-- Linux x86-64 or Arm64
 - Go 1.24+ for source builds
-- OCI API signing-key configuration, or an OCI Compute instance principal
-- IAM access to list region subscriptions and compartments, run Search, read the target resources, and update them when execution is requested
-- Tag namespaces/definitions created before assigning defined tags
+- OCI API signing-key configuration or an OCI Compute instance principal
+- IAM permission to list region subscriptions, read target resources, use the defined-tag namespace, and update resources for execution
+- Existing defined tag namespace/key/value definitions
 
-Clone or copy the project, then build:
+Linux:
 
 ```bash
 cd oci-multiregion-resource-tag-governance
@@ -71,13 +116,22 @@ chmod +x build.sh
 ./build.sh
 ```
 
-The script tests the project, removes only the five known old files under `bin/`, rebuilds statically with `CGO_ENABLED=0`, and prints SHA-256 checksums. The equivalent commands are `make all` and `make clean`.
+PowerShell:
+
+```powershell
+Set-Location 'C:\path\to\oci-multiregion-resource-tag-governance'
+go test ./...
+New-Item -ItemType Directory -Force .\bin
+$env:CGO_ENABLED = '0'
+go build -buildvcs=false -trimpath -o .\bin\compute-tag-manager.exe .\cmd\compute-tag-manager
+go build -buildvcs=false -trimpath -o .\bin\namespace-manager.exe .\cmd\namespace-manager
+```
 
 ## Authentication
 
-### API key
+### API signing key
 
-Create `~/.oci/config` and keep the private key mode restricted:
+Create `~/.oci/config` and restrict the private key:
 
 ```ini
 [DEFAULT]
@@ -93,62 +147,57 @@ chmod 600 ~/.oci/config ~/.oci/oci_api_key.pem
 ./bin/compute-tag-manager --auth config_file --profile DEFAULT --help
 ```
 
-Use `--config-file /another/path/config` when required. Never commit the config, PEM key, report files, or rollback snapshots.
-
 ### Instance principal
 
-Place the OCI Compute instance in a dynamic group, grant that dynamic group the required policies, and run with:
+Place the OCI Compute runner in a dynamic group, grant the dynamic group the required policies, and use:
 
 ```bash
 ./bin/compute-tag-manager --auth instance_principal --help
 ```
 
-No signing key is stored on the instance. The instance metadata endpoint supplies temporary credentials.
+No API signing key or OCI Vault secret is needed for instance-principal authentication.
 
-## IAM policy starting point
+## IAM starting point
 
-The following broad example is intended to be split and narrowed to your compartments and resource types. Replace `ResourceTagOperators` with your group; for instance principals use `dynamic-group ResourceTagRunners`.
+Replace the group and compartment names. Narrow permissions for production.
 
 ```text
-Allow group ResourceTagOperators to inspect compartments in tenancy
-Allow group ResourceTagOperators to read tag-namespaces in tenancy
-Allow group ResourceTagOperators to inspect all-resources in tenancy
-Allow group ResourceTagOperators to read instance-family in tenancy
-Allow group ResourceTagOperators to read autonomous-database-family in tenancy
-Allow group ResourceTagOperators to read virtual-network-family in tenancy
-Allow group ResourceTagOperators to read cluster-family in tenancy
+# Required to apply defined tags:
+Allow group ResourceTagOperators to use tag-namespaces in tenancy where target.tag-namespace.name='ResourceGovernance'
 
-# Add only for resource execution:
-Allow group ResourceTagOperators to manage instance-family in tenancy
-Allow group ResourceTagOperators to manage autonomous-database-family in tenancy
-Allow group ResourceTagOperators to manage virtual-network-family in tenancy
-Allow group ResourceTagOperators to manage cluster-family in tenancy
+# Resource read/update examples; scope these to target compartments:
+Allow group ResourceTagOperators to use instances in compartment ComputeCompartment
+Allow group ResourceTagOperators to manage autonomous-database-family in compartment DatabaseCompartment
+Allow group ResourceTagOperators to manage virtual-network-family in compartment NetworkCompartment
+Allow group ResourceTagOperators to manage cluster-family in compartment OKECompartment
 
-# Add only for namespace create/update/delete:
+# Required only for namespace create/update/delete:
 Allow group ResourceTagOperators to manage tag-namespaces in tenancy
 ```
 
-Validate policy names in your tenancy and restrict them with compartment placement and IAM conditions. Separate read-only dry-run and write identities wherever possible.
+For instance principals, replace `group ResourceTagOperators` with `dynamic-group ResourceTagRunners`.
 
-## 1. Manage namespace definitions
+## Optional: reconcile `TenancyAdmin` into the tag definition
 
-Review [config/tag-namespaces.yaml](config/tag-namespaces.yaml). A create dry-run performs authenticated reads but no writes:
+First review [config/tag-namespaces.yaml](config/tag-namespaces.yaml). The namespace update sets enum validators from the complete YAML list, so include every value that must remain allowed.
+
+Dry-run:
 
 ```bash
 ./bin/namespace-manager \
-  --operation create \
+  --operation update \
   --namespace-file config/tag-namespaces.yaml \
   --auth config_file \
   --profile DEFAULT
 ```
 
-Execute after reviewing the generated report:
+Execute after reviewing the report:
 
 ```bash
 TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
 
 ./bin/namespace-manager \
-  --operation create \
+  --operation update \
   --namespace-file config/tag-namespaces.yaml \
   --auth config_file \
   --profile DEFAULT \
@@ -157,152 +206,178 @@ TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
   --confirm-tenancy "${TENANCY_OCID}"
 ```
 
-Use `--operation update` to reconcile descriptions, validators, retirement state, cost-tracking state, and missing definitions. Namespace names and tag-key names are immutable in OCI; rename by carefully creating a replacement, retagging resources, and only then deleting the old namespace.
+## Compute runbook
 
-Cascade deletion is tenancy-wide and asynchronous. It removes every definition in the named namespace and those tag values from resources; it cannot be reversed by the resource rollback JSON:
+Copy the examples and replace the test OCIDs:
 
 ```bash
-./bin/namespace-manager \
-  --operation delete \
-  --namespace-file config/tag-namespaces.yaml \
-  --dry-run=false \
-  --execute \
-  --allow-cascade-delete \
-  --confirm-tenancy "${TENANCY_OCID}"
+cp config/targets-compute.example.txt config/targets-compute.txt
+cp config/defined-tags.example.txt config/defined-tags.txt
 ```
 
-The output includes the OCI work-request OCID. Do not run namespace deletion until all required resource rollback/replacement work is complete.
-
-## 2. Edit the resource tag manifest
-
-[config/tag-operation.example.yaml](config/tag-operation.example.yaml) contains two independent sections:
-
-- `set`: merged during `--operation update`; all unrelated existing defined and free-form tags remain intact.
-- `delete`: exact keys removed during `--operation delete`; all other tags remain intact.
-
-For a defined-tag deletion use `Namespace.Key`. Values are deliberately omitted because the whole key/value assignment is removed.
-
-## 3. Dry-run a resource update
+### 1. Dry-run
 
 ```bash
-MASTER_COMPARTMENT='ocid1.compartment.oc1..replace_me'
-
 ./bin/compute-tag-manager \
   --operation update \
-  --master-compartment "${MASTER_COMPARTMENT}" \
-  --tag-file config/tag-operation.example.yaml \
-  --include-regions eu-frankfurt-1,eu-amsterdam-1 \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags.txt \
   --parallelism 8 \
+  --max-resources 100 \
   --dry-run=true
 ```
 
-Omit `--include-regions` to use every subscribed `READY` region. Use `--exclude-regions` to remove specific regions. Multiregion Search and service GET/update work is bounded by `--parallelism` (1-32).
+The tool authenticates, validates target regions/types, performs `GetInstance` for every exact OCID, and writes:
 
-## 4. Execute after review
+```text
+reports/compute-TIMESTAMP/changes.csv
+reports/compute-TIMESTAMP/rollback.json
+reports/compute-TIMESTAMP/summary.json
+```
 
-Inspect `changes.csv`, `summary.json`, and `rollback.json`, then run:
+Review every row. Expected statuses are `planned` or `unchanged`. A failed GET or terminal resource produces `failed-preflight` and guarantees zero writes for that run.
+
+### 2. Apply
 
 ```bash
+TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
+
 ./bin/compute-tag-manager \
   --operation update \
-  --master-compartment "${MASTER_COMPARTMENT}" \
-  --tag-file config/tag-operation.example.yaml \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags.txt \
+  --parallelism 8 \
+  --max-resources 100 \
   --dry-run=false \
   --execute \
   --confirm-tenancy "${TENANCY_OCID}"
 ```
 
-Substitute `adb-tag-manager`, `network-tag-manager`, or `oke-tag-manager` for the other resource families. Resource-specific behavior is documented below:
+Keep the `rollback.json` created by this apply run. It contains the complete pre-apply defined and free-form tag maps.
 
-- [Compute](resources/compute/README.md)
-- [Autonomous Database](resources/autonomousdatabase/README.md)
-- [VCN, subnet, security list, and NSG](resources/network/README.md)
-- [OKE](resources/oke/README.md)
+### 3. Verify
 
-## Delete selected resource tags
+Inspect `changes.csv` and query each OCID using its report region. The `after_defined_tags_json` column must include:
 
-```bash
-./bin/compute-tag-manager \
-  --operation delete \
-  --master-compartment "${MASTER_COMPARTMENT}" \
-  --tag-file config/tag-operation.example.yaml
+```json
+{"ResourceGovernance":{"Application":"TenancyAdmin"}}
 ```
 
-Review the plan, then add `--dry-run=false --execute --confirm-tenancy "${TENANCY_OCID}"`.
+Other namespaces, keys, and free-form tags should remain present.
 
-This deletes tag assignments from resources; it does not delete OCI tag definitions or namespaces.
+### 4. Dry-run rollback
 
-## Exact rollback
-
-Every resource run writes the complete, authoritative pre-operation `defined_tags` and `freeform_tags` maps before the first update request. Rollback restores both maps exactly, not merely the keys in the manifest.
-
-First dry-run the rollback:
+Rollback uses the exact resources stored in the apply snapshot; it does not accept `--target-file`:
 
 ```bash
-ROLLBACK='reports/compute-20260804T120000Z/rollback.json'
+ROLLBACK='reports/compute-APPLY-TIMESTAMP/rollback.json'
 
 ./bin/compute-tag-manager \
   --operation rollback \
-  --master-compartment "${MASTER_COMPARTMENT}" \
-  --rollback-file "${ROLLBACK}"
+  --rollback-file "${ROLLBACK}" \
+  --dry-run=true
 ```
 
-Then execute it:
+### 5. Execute rollback
 
 ```bash
 ./bin/compute-tag-manager \
   --operation rollback \
-  --master-compartment "${MASTER_COMPARTMENT}" \
   --rollback-file "${ROLLBACK}" \
   --dry-run=false \
   --execute \
   --confirm-tenancy "${TENANCY_OCID}"
 ```
 
-The rollback run first creates another snapshot of the current state, making the rollback itself auditable and reversible. A rollback file is rejected if its tenancy or resource kind differs, and any resource outside the current compartment scope is rejected.
+Rollback restores complete historical tag maps. Review it carefully because it can overwrite tag changes made by another actor after the original apply. The rollback run creates another rollback snapshot, making the rollback itself reversible.
+
+## Other resource managers
+
+The same defined-tag file works with every manager:
+
+```bash
+./bin/adb-tag-manager \
+  --operation update \
+  --target-file config/targets-adb.txt \
+  --defined-tags-file config/defined-tags.txt
+
+./bin/network-tag-manager \
+  --operation update \
+  --target-file config/targets-network.txt \
+  --defined-tags-file config/defined-tags.txt
+
+./bin/oke-tag-manager \
+  --operation update \
+  --target-file config/targets-oke.txt \
+  --defined-tags-file config/defined-tags.txt
+```
+
+Add `--dry-run=false --execute --confirm-tenancy "${TENANCY_OCID}"` only after reviewing each dry-run.
+
+Resource-specific behavior:
+
+- [Compute](resources/compute/README.md)
+- [Autonomous Database](resources/autonomousdatabase/README.md)
+- [VCN, subnet, security list, and NSG](resources/network/README.md)
+- [OKE](resources/oke/README.md)
+
+## Delete selected resource tag assignments
+
+Deletion retains the YAML manifest because a delete line contains no value. Configure the `delete` section of [config/tag-operation.example.yaml](config/tag-operation.example.yaml), then dry-run:
+
+```bash
+./bin/compute-tag-manager \
+  --operation delete \
+  --target-file config/targets-compute.txt \
+  --tag-file config/tag-operation.example.yaml
+```
+
+This removes only the selected assignments from exact target resources; it does not delete tag definitions or namespaces.
 
 ## Reports
 
-Each run creates `reports/<resource>-YYYYMMDDTHHMMSSZ/`:
+Each resource run creates `reports/<resource>-TIMESTAMP/`:
 
 ```text
-changes.csv      one before/after record per resource
-rollback.json    complete pre-operation tag maps and scope metadata
-summary.json     timing, region/scope metadata, and status counts
+changes.csv      before/after record per exact target
+rollback.json    complete pre-operation tag maps and target metadata
+summary.json     timing, target file, regions, counts, and report paths
 ```
 
-The CSV includes timestamp, operation, dry-run flag, resource type, OCID, name, region, compartment, status/error, and JSON representations of tags before and after. A failed authoritative GET stops the entire run before any mutation and records `failed-preflight` rows.
+The CSV includes timestamp, operation, dry-run flag, resource type, OCID, display name, region, actual compartment, status/error, and JSON tag maps before and after.
 
-## Common resource flags
+## Resource flags
 
 | Flag | Meaning |
 |---|---|
 | `--operation` | `update`, `delete`, or `rollback` |
-| `--master-compartment` | Required master OCID; direct siblings are included |
-| `--include-descendants` | Add descendant trees below the siblings' common parent |
-| `--tag-file` | YAML `set`/`delete` manifest |
-| `--rollback-file` | Required for rollback |
+| `--target-file` | Required exact target allow-list for update/delete |
+| `--defined-tags-file` | Line-oriented `Namespace.Key=Value` update file |
+| `--tag-file` | Legacy YAML update/delete manifest |
+| `--rollback-file` | Required for rollback; contains exact targets and historical tag maps |
 | `--dry-run` | Defaults to `true` |
 | `--execute` | Required for real changes |
 | `--confirm-tenancy` | Exact authenticated tenancy OCID required for real changes |
-| `--include-regions` / `--exclude-regions` | Comma-separated region filters |
-| `--parallelism` | Worker limit, default 8, maximum 32 |
-| `--page-size` | Search page size, default 1000 |
-| `--max-resources` | Abort safety threshold, default 10000 |
-| `--conflict-retries` | ETag refresh/retry attempts, default 3 |
+| `--auth` | `config_file` or `instance_principal` |
+| `--config-file` / `--profile` | API-key configuration selection |
+| `--region` | Authentication bootstrap-region override |
+| `--parallelism` | GET/update worker limit, default 8, range 1-32 |
+| `--max-resources` | Target-count safety limit, default 10000 |
+| `--conflict-retries` | ETag refresh/retry attempts, default 3, range 1-10 |
 | `--output-dir` | Report root, default `reports` |
 
 Run any binary with `--help` for the authoritative list.
 
-## Safety and operational notes
+## Safety notes
 
-- No mutation begins unless every discovered resource passes an authoritative service GET. Terminal/deleting resources fail preflight.
-- Search results are permission-dependent and region-scoped. Missing IAM permissions can make an inventory incomplete.
-- Updates include the complete merged tag maps because OCI update APIs replace tag maps rather than patching individual keys.
-- ETags prevent blind overwrite; on conflict, the tool re-reads and recomputes update/delete targets up to the configured retry count.
-- Keep rollback/report files private: tags can contain organizational or personal data.
-- OKE update acceptance is asynchronous. `updated` means OCI accepted the request, not that its work request has finished.
-- Do not cascade-delete a namespace as part of the same change window as resource-tag rollback testing.
+- No OCI Search client or compartment discovery is used by resource managers.
+- No mutation begins unless every exact target passes an authoritative service GET.
+- Update overlays selected tags on the complete current maps; unrelated defined and free-form tags are preserved.
+- ETags prevent blind overwrite. On a conflict, the tool refreshes the resource and recomputes the merge.
+- `--max-resources` protects against an unexpectedly large input file.
+- Keep target, report, and rollback files private.
+- OKE update acceptance is asynchronous; `updated` means OCI accepted the request.
+- Namespace cascade deletion remains tenancy-wide and cannot be reversed by resource rollback.
 
 ## Development
 
@@ -316,10 +391,9 @@ The module pins OCI Go SDK `v65.117.1`; review and test SDK upgrades before depl
 
 ## Official references
 
-- [OCI Search overview and supported resource types](https://docs.oracle.com/en-us/iaas/Content/Search/Concepts/queryoverview.htm)
-- [OCI Search query syntax](https://docs.oracle.com/en-us/iaas/Content/Search/Concepts/querysyntax.htm)
 - [Managing tags and tag namespaces](https://docs.oracle.com/en-us/iaas/Content/Tagging/Tasks/managingtagsandtagnamespaces.htm)
-- [Cascade-delete a tag namespace](https://docs.oracle.com/en-us/iaas/Content/Tagging/Tasks/managingtagsandtagnamespaces_topic-To_delete_a_tag_namespace.htm)
+- [Updating a tag for a single resource](https://docs.oracle.com/en-us/iaas/Content/General/Tasks/resourcetags-updating-tags-single-resource.htm)
+- [OCI Compute instance update CLI](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/compute/instance/update.html)
 - [OCI Go SDK OKE UpdateCluster example](https://docs.oracle.com/en-us/iaas/tools/go-sdk-examples/latest/containerengine/UpdateCluster.go.html)
 
 ## License and disclaimer

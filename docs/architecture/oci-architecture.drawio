@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-08-04T00:00:00.000Z" agent="Codex" version="24.7.17">
+<mxfile host="app.diagrams.net" modified="2026-08-05T00:00:00.000Z" agent="Codex" version="24.7.17">
   <diagram id="oci-tag-governance" name="OCI Architecture">
     <mxGraphModel dx="1422" dy="794" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
       <root>
@@ -13,16 +13,16 @@
         <mxCell id="auth" value="Authentication&#xa;API signing key or&#xa;instance principal" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF4E5;strokeColor=#F59E0B;fontSize=14;" vertex="1" parent="1">
           <mxGeometry x="330" y="440" width="220" height="90" as="geometry"/>
         </mxCell>
-        <mxCell id="iam" value="OCI IAM / Identity&#xa;Home region&#xa;Regions + compartment scope" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#9333EA;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="620" y="110" width="250" height="115" as="geometry"/>
+        <mxCell id="iam" value="OCI IAM / Identity&#xa;Authenticate tenancy&#xa;Validate READY regions" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#9333EA;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="330" y="110" width="250" height="115" as="geometry"/>
         </mxCell>
-        <mxCell id="scope" value="Exact allow-list&#xa;Master + siblings&#xa;Optional descendants" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;fontSize=14;" vertex="1" parent="1">
+        <mxCell id="scope" value="Local exact allow-list&#xa;Target OCIDs + regions&#xa;Defined tags line by line" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;fontSize=14;" vertex="1" parent="1">
           <mxGeometry x="620" y="265" width="250" height="105" as="geometry"/>
         </mxCell>
         <mxCell id="region1" value="Subscribed Region A" style="swimlane;html=1;rounded=1;startSize=34;fillColor=#F9FAFB;strokeColor=#6B7280;fontSize=15;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="930" y="90" width="420" height="220" as="geometry"/>
         </mxCell>
-        <mxCell id="search1" value="OCI Search API&#xa;Supported resource types" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F1FB;strokeColor=#2563EB;fontSize=13;" vertex="1" parent="region1">
+        <mxCell id="search1" value="Exact Region A targets&#xa;OCID type validation" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F1FB;strokeColor=#2563EB;fontSize=13;" vertex="1" parent="region1">
           <mxGeometry x="25" y="60" width="165" height="85" as="geometry"/>
         </mxCell>
         <mxCell id="api1" value="Service APIs&#xa;GET + ETag&#xa;UPDATE tag maps" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#DC2626;fontSize=13;" vertex="1" parent="region1">
@@ -31,7 +31,7 @@
         <mxCell id="region2" value="Subscribed Region B ... N" style="swimlane;html=1;rounded=1;startSize=34;fillColor=#F9FAFB;strokeColor=#6B7280;fontSize=15;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="930" y="350" width="420" height="220" as="geometry"/>
         </mxCell>
-        <mxCell id="search2" value="OCI Search API&#xa;Bounded parallel discovery" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F1FB;strokeColor=#2563EB;fontSize=13;" vertex="1" parent="region2">
+        <mxCell id="search2" value="Exact Region B...N targets&#xa;No Search / no compartment input" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F1FB;strokeColor=#2563EB;fontSize=13;" vertex="1" parent="region2">
           <mxGeometry x="25" y="60" width="165" height="85" as="geometry"/>
         </mxCell>
         <mxCell id="api2" value="Service APIs&#xa;Compute / ADB / VCN / OKE" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#DC2626;fontSize=13;" vertex="1" parent="region2">
@@ -45,13 +45,14 @@
         </mxCell>
         <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="operator" target="auth"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="auth" target="engine"><mxGeometry relative="1" as="geometry"/></mxCell>
-        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="iam" target="scope"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="operator" target="scope"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;startArrow=block;startFill=1;strokeWidth=2;" edge="1" parent="1" source="engine" target="search1"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;startArrow=block;startFill=1;strokeWidth=2;" edge="1" parent="1" source="engine" target="search2"><mxGeometry relative="1" as="geometry"/></mxCell>
-        <mxCell id="e8" value="OCIDs to service calls" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#DC2626;fontColor=#991B1B;" edge="1" parent="region1" source="search1" target="api1"><mxGeometry relative="1" as="geometry"/></mxCell>
-        <mxCell id="e9" value="OCIDs to service calls" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#DC2626;fontColor=#991B1B;" edge="1" parent="region2" source="search2" target="api2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#DC2626;fontColor=#991B1B;" edge="1" parent="region1" source="search1" target="api1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e9" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#DC2626;fontColor=#991B1B;" edge="1" parent="region2" source="search2" target="api2"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="e10" value="rollback first" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=3;strokeColor=#D97706;" edge="1" parent="1" source="engine" target="reports"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#059669;" edge="1" parent="1" source="scope" target="engine"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e12" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;strokeColor=#9333EA;" edge="1" parent="1" source="auth" target="iam"><mxGeometry relative="1" as="geometry"/></mxCell>
         <mxCell id="legend" value="Dry-run is the default. Execution additionally requires --execute and exact tenancy confirmation." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF7ED;strokeColor=#EA580C;fontSize=14;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="330" y="790" width="540" height="70" as="geometry"/>
         </mxCell>

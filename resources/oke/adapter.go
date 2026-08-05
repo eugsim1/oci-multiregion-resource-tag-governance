@@ -20,21 +20,22 @@ func New(runtime *ociruntime.Runtime) *Adapter {
 
 func (*Adapter) Kind() string { return "oke" }
 
-// clusterscluster is the OCI Search resource type for an OKE Cluster.
-func (*Adapter) SearchTypes() []string { return []string{"clusterscluster"} }
+// clusterscluster is the suite's canonical OKE cluster resource type. Target
+// parsing maps the OCI OCID type "cluster" to this value.
+func (*Adapter) ResourceTypes() []string { return []string{"clusterscluster"} }
 
-func (a *Adapter) Get(ctx context.Context, hit model.SearchHit) (model.ResourceState, error) {
-	client, err := a.runtime.OKEClient(hit.Region)
+func (a *Adapter) Get(ctx context.Context, target model.ResourceTarget) (model.ResourceState, error) {
+	client, err := a.runtime.OKEClient(target.Region)
 	if err != nil {
 		return model.ResourceState{}, err
 	}
-	response, err := client.GetCluster(ctx, containerengine.GetClusterRequest{ClusterId: common.String(hit.OCID)})
+	response, err := client.GetCluster(ctx, containerengine.GetClusterRequest{ClusterId: common.String(target.OCID)})
 	if err != nil {
-		return model.ResourceState{}, fmt.Errorf("get OKE cluster %s: %w", hit.OCID, err)
+		return model.ResourceState{}, fmt.Errorf("get OKE cluster %s: %w", target.OCID, err)
 	}
 	return model.ResourceState{
 		OCID:            value(response.Id),
-		Region:          hit.Region,
+		Region:          target.Region,
 		ResourceType:    "clusterscluster",
 		DisplayName:     value(response.Name),
 		CompartmentOCID: value(response.CompartmentId),

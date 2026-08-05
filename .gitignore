@@ -3,6 +3,9 @@
 /.gomodcache/
 /.gopath/
 /reports/
+/config/targets-*.txt
+!/config/targets-*.example.txt
+/config/defined-tags.txt
 *.exe
 *.log
 *.tmp

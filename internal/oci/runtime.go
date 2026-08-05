@@ -7,14 +7,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/eugsim1/oci-multiregion-resource-tag-governance/internal/model"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/common/auth"
 	"github.com/oracle/oci-go-sdk/v65/containerengine"
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/database"
 	"github.com/oracle/oci-go-sdk/v65/identity"
-	"github.com/oracle/oci-go-sdk/v65/resourcesearch"
 )
 
 type AuthOptions struct {
@@ -37,7 +35,6 @@ type Runtime struct {
 	regions  []Region
 
 	mu       sync.Mutex
-	search   map[string]*resourcesearch.ResourceSearchClient
 	compute  map[string]*core.ComputeClient
 	network  map[string]*core.VirtualNetworkClient
 	database map[string]*database.DatabaseClient
@@ -97,7 +94,6 @@ func NewRuntime(ctx context.Context, options AuthOptions) (*Runtime, error) {
 		tenancy:  tenancy,
 		identity: identityClient,
 		regions:  regions,
-		search:   map[string]*resourcesearch.ResourceSearchClient{},
 		compute:  map[string]*core.ComputeClient{},
 		network:  map[string]*core.VirtualNetworkClient{},
 		database: map[string]*database.DatabaseClient{},
@@ -148,106 +144,6 @@ func (r *Runtime) SelectRegions(include, exclude []string) ([]string, error) {
 		return nil, fmt.Errorf("no READY regions selected")
 	}
 	return uniqueStrings(selected), nil
-}
-
-func (r *Runtime) ResolveCompartmentScope(
-	ctx context.Context,
-	masterCompartmentOCID string,
-	includeDescendants bool,
-) ([]string, error) {
-	if strings.TrimSpace(masterCompartmentOCID) == "" {
-		return nil, fmt.Errorf("master compartment OCID is required")
-	}
-	parentOCID := r.tenancy
-	if masterCompartmentOCID != r.tenancy {
-		response, err := r.identity.GetCompartment(ctx, identity.GetCompartmentRequest{
-			CompartmentId: common.String(masterCompartmentOCID),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("get master compartment %s: %w", masterCompartmentOCID, err)
-		}
-		if !strings.EqualFold(string(response.LifecycleState), "ACTIVE") {
-			return nil, fmt.Errorf("master compartment %s is not ACTIVE", masterCompartmentOCID)
-		}
-		parentOCID = stringValue(response.CompartmentId)
-		if parentOCID == "" {
-			parentOCID = r.tenancy
-		}
-	}
-
-	result := []string{masterCompartmentOCID}
-	page := ""
-	for {
-		request := identity.ListCompartmentsRequest{
-			CompartmentId:          common.String(parentOCID),
-			CompartmentIdInSubtree: common.Bool(includeDescendants),
-			AccessLevel:            identity.ListCompartmentsAccessLevelAccessible,
-			Limit:                  common.Int(1000),
-		}
-		if page != "" {
-			request.Page = common.String(page)
-		}
-		response, err := r.identity.ListCompartments(ctx, request)
-		if err != nil {
-			return nil, fmt.Errorf("list sibling compartments below %s: %w", parentOCID, err)
-		}
-		for _, compartment := range response.Items {
-			if strings.EqualFold(string(compartment.LifecycleState), "ACTIVE") {
-				result = append(result, stringValue(compartment.Id))
-			}
-		}
-		page = stringValue(response.OpcNextPage)
-		if page == "" {
-			break
-		}
-	}
-	result = uniqueStrings(result)
-	sort.Strings(result)
-	return result, nil
-}
-
-func (r *Runtime) SearchRegion(
-	ctx context.Context,
-	region string,
-	resourceTypes []string,
-	pageSize int,
-) ([]model.SearchHit, error) {
-	client, err := r.searchClient(region)
-	if err != nil {
-		return nil, err
-	}
-	query := fmt.Sprintf("query %s resources", strings.Join(resourceTypes, ", "))
-	page := ""
-	var hits []model.SearchHit
-	for {
-		request := resourcesearch.SearchResourcesRequest{
-			SearchDetails: resourcesearch.StructuredSearchDetails{Query: common.String(query)},
-			TenantId:      common.String(r.tenancy),
-			Limit:         common.Int(pageSize),
-		}
-		if page != "" {
-			request.Page = common.String(page)
-		}
-		response, err := client.SearchResources(ctx, request)
-		if err != nil {
-			return nil, fmt.Errorf("search %s in %s: %w", strings.Join(resourceTypes, ","), region, err)
-		}
-		for _, item := range response.Items {
-			hits = append(hits, model.SearchHit{
-				OCID:            stringValue(item.Identifier),
-				Region:          region,
-				ResourceType:    strings.ToLower(stringValue(item.ResourceType)),
-				DisplayName:     stringValue(item.DisplayName),
-				CompartmentOCID: stringValue(item.CompartmentId),
-				LifecycleState:  stringValue(item.LifecycleState),
-			})
-		}
-		page = stringValue(response.OpcNextPage)
-		if page == "" {
-			break
-		}
-	}
-	return hits, nil
 }
 
 func uniqueStrings(values []string) []string {

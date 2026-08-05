@@ -1,0 +1,7 @@
+# Test-only OCIDs. Replace them with real targets.
+# A regional OCID can appear alone.
+ocid1.instance.oc1.eu-frankfurt-1.testcompute01
+
+# Explicit alternatives:
+# eu-frankfurt-1,ocid1.instance.oc1.eu-frankfurt-1.testcompute02
+# eu-frankfurt-1,instance,ocid1.instance.oc1.eu-frankfurt-1.testcompute03

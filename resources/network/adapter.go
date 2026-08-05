@@ -21,48 +21,48 @@ func New(runtime *ociruntime.Runtime) *Adapter {
 
 func (*Adapter) Kind() string { return "network" }
 
-func (*Adapter) SearchTypes() []string {
+func (*Adapter) ResourceTypes() []string {
 	return []string{"vcn", "subnet", "securitylist", "networksecuritygroup"}
 }
 
-func (a *Adapter) Get(ctx context.Context, hit model.SearchHit) (model.ResourceState, error) {
-	client, err := a.runtime.NetworkClient(hit.Region)
+func (a *Adapter) Get(ctx context.Context, target model.ResourceTarget) (model.ResourceState, error) {
+	client, err := a.runtime.NetworkClient(target.Region)
 	if err != nil {
 		return model.ResourceState{}, err
 	}
-	switch strings.ToLower(hit.ResourceType) {
+	switch strings.ToLower(target.ResourceType) {
 	case "vcn":
-		response, err := client.GetVcn(ctx, core.GetVcnRequest{VcnId: common.String(hit.OCID)})
+		response, err := client.GetVcn(ctx, core.GetVcnRequest{VcnId: common.String(target.OCID)})
 		if err != nil {
-			return model.ResourceState{}, fmt.Errorf("get VCN %s: %w", hit.OCID, err)
+			return model.ResourceState{}, fmt.Errorf("get VCN %s: %w", target.OCID, err)
 		}
-		return state(hit, response.Id, response.DisplayName, response.CompartmentId,
+		return state(target, response.Id, response.DisplayName, response.CompartmentId,
 			string(response.LifecycleState), response.Etag, response.DefinedTags, response.FreeformTags), nil
 	case "subnet":
-		response, err := client.GetSubnet(ctx, core.GetSubnetRequest{SubnetId: common.String(hit.OCID)})
+		response, err := client.GetSubnet(ctx, core.GetSubnetRequest{SubnetId: common.String(target.OCID)})
 		if err != nil {
-			return model.ResourceState{}, fmt.Errorf("get subnet %s: %w", hit.OCID, err)
+			return model.ResourceState{}, fmt.Errorf("get subnet %s: %w", target.OCID, err)
 		}
-		return state(hit, response.Id, response.DisplayName, response.CompartmentId,
+		return state(target, response.Id, response.DisplayName, response.CompartmentId,
 			string(response.LifecycleState), response.Etag, response.DefinedTags, response.FreeformTags), nil
 	case "securitylist":
-		response, err := client.GetSecurityList(ctx, core.GetSecurityListRequest{SecurityListId: common.String(hit.OCID)})
+		response, err := client.GetSecurityList(ctx, core.GetSecurityListRequest{SecurityListId: common.String(target.OCID)})
 		if err != nil {
-			return model.ResourceState{}, fmt.Errorf("get security list %s: %w", hit.OCID, err)
+			return model.ResourceState{}, fmt.Errorf("get security list %s: %w", target.OCID, err)
 		}
-		return state(hit, response.Id, response.DisplayName, response.CompartmentId,
+		return state(target, response.Id, response.DisplayName, response.CompartmentId,
 			string(response.LifecycleState), response.Etag, response.DefinedTags, response.FreeformTags), nil
 	case "networksecuritygroup":
 		response, err := client.GetNetworkSecurityGroup(ctx, core.GetNetworkSecurityGroupRequest{
-			NetworkSecurityGroupId: common.String(hit.OCID),
+			NetworkSecurityGroupId: common.String(target.OCID),
 		})
 		if err != nil {
-			return model.ResourceState{}, fmt.Errorf("get NSG %s: %w", hit.OCID, err)
+			return model.ResourceState{}, fmt.Errorf("get NSG %s: %w", target.OCID, err)
 		}
-		return state(hit, response.Id, response.DisplayName, response.CompartmentId,
+		return state(target, response.Id, response.DisplayName, response.CompartmentId,
 			string(response.LifecycleState), response.Etag, response.DefinedTags, response.FreeformTags), nil
 	default:
-		return model.ResourceState{}, fmt.Errorf("unsupported network resource type %q", hit.ResourceType)
+		return model.ResourceState{}, fmt.Errorf("unsupported network resource type %q", target.ResourceType)
 	}
 }
 
@@ -121,7 +121,7 @@ func (a *Adapter) Update(
 }
 
 func state(
-	hit model.SearchHit,
+	target model.ResourceTarget,
 	id, displayName, compartmentID *string,
 	lifecycle string,
 	etag *string,
@@ -130,8 +130,8 @@ func state(
 ) model.ResourceState {
 	return model.ResourceState{
 		OCID:            value(id),
-		Region:          hit.Region,
-		ResourceType:    strings.ToLower(hit.ResourceType),
+		Region:          target.Region,
+		ResourceType:    strings.ToLower(target.ResourceType),
 		DisplayName:     value(displayName),
 		CompartmentOCID: value(compartmentID),
 		LifecycleState:  lifecycle,

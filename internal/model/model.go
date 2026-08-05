@@ -20,7 +20,7 @@ type TagManifest struct {
 	Delete  TagDelete `yaml:"delete" json:"delete"`
 }
 
-type SearchHit struct {
+type ResourceTarget struct {
 	OCID            string
 	Region          string
 	ResourceType    string
@@ -46,8 +46,9 @@ type RollbackDocument struct {
 	CreatedAt             time.Time       `json:"created_at"`
 	ResourceKind          string          `json:"resource_kind"`
 	TenancyOCID           string          `json:"tenancy_ocid"`
-	MasterCompartmentOCID string          `json:"master_compartment_ocid"`
-	ScopeCompartmentOCIDs []string        `json:"scope_compartment_ocids"`
+	TargetFile            string          `json:"target_file,omitempty"`
+	MasterCompartmentOCID string          `json:"master_compartment_ocid,omitempty"`
+	ScopeCompartmentOCIDs []string        `json:"scope_compartment_ocids,omitempty"`
 	Regions               []string        `json:"regions"`
 	Resources             []ResourceState `json:"resources"`
 }
@@ -77,8 +78,9 @@ type RunSummary struct {
 	Operation             string         `json:"operation"`
 	DryRun                bool           `json:"dry_run"`
 	TenancyOCID           string         `json:"tenancy_ocid"`
-	MasterCompartmentOCID string         `json:"master_compartment_ocid"`
-	ScopeCompartmentOCIDs []string       `json:"scope_compartment_ocids"`
+	TargetFile            string         `json:"target_file,omitempty"`
+	MasterCompartmentOCID string         `json:"master_compartment_ocid,omitempty"`
+	ScopeCompartmentOCIDs []string       `json:"scope_compartment_ocids,omitempty"`
 	Regions               []string       `json:"regions"`
 	Counts                map[string]int `json:"counts"`
 	CSVReport             string         `json:"csv_report"`

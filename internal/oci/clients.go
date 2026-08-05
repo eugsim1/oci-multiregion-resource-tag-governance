@@ -6,7 +6,6 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/containerengine"
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/database"
-	"github.com/oracle/oci-go-sdk/v65/resourcesearch"
 )
 
 func (r *Runtime) ComputeClient(region string) (*core.ComputeClient, error) {
@@ -66,20 +65,5 @@ func (r *Runtime) OKEClient(region string) (*containerengine.ContainerEngineClie
 	}
 	client.SetRegion(region)
 	r.oke[region] = &client
-	return &client, nil
-}
-
-func (r *Runtime) searchClient(region string) (*resourcesearch.ResourceSearchClient, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if client := r.search[region]; client != nil {
-		return client, nil
-	}
-	client, err := resourcesearch.NewResourceSearchClientWithConfigurationProvider(r.provider)
-	if err != nil {
-		return nil, fmt.Errorf("create Resource Search client for %s: %w", region, err)
-	}
-	client.SetRegion(region)
-	r.search[region] = &client
 	return &client, nil
 }
