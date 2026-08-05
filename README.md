@@ -206,28 +206,165 @@ TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
   --confirm-tenancy "${TENANCY_OCID}"
 ```
 
-## Compute runbook
+## Complete Compute example: create, update, and rollback tags
 
-Copy the examples and replace the test OCIDs:
+In OCI, creating a tag schema and assigning a tag to an instance are separate operations:
 
-```bash
-cp config/targets-compute.example.txt config/targets-compute.txt
-cp config/defined-tags.example.txt config/defined-tags.txt
+1. `namespace-manager` creates or reconciles the `ResourceGovernance` namespace and its `Application` tag definition.
+2. `compute-tag-manager --operation update` creates the assignment when an instance does not yet have the tag, or updates its value when it already exists. There is no separate resource-assignment `create` operation.
+3. `compute-tag-manager --operation rollback` restores the complete pre-apply tag maps recorded by the selected apply run.
+
+The following examples use three intentionally nonfunctional test OCIDs. Replace them with real instance OCIDs before running anything against OCI.
+
+### 1. Create the exact Compute target file
+
+Create `config/targets-compute.txt`:
+
+```text
+# One regional instance OCID per line
+ocid1.instance.oc1.me-jeddah-1.testcompute01
+ocid1.instance.oc1.me-riyadh-1.testcompute02
+
+# The explicit region,type,OCID form is also accepted
+eu-frankfurt-1,instance,ocid1.instance.oc1.eu-frankfurt-1.testcompute03
 ```
 
-### 1. Dry-run
+Blank lines and lines starting with `#` are ignored. The file above contains exactly three targets, so the examples use `--max-resources 3`. The operation aborts if the file contains more than that limit.
+
+For a legacy OCID whose region segment is not a full subscribed region name, use:
+
+```text
+eu-frankfurt-1,ocid1.instance.oc1.legacy-region-key.testcompute04
+```
+
+### 2. Create the defined-tag assignment file
+
+Create `config/defined-tags-create.txt`:
+
+```text
+# Namespace.Key=Value
+ResourceGovernance.Application=TenancyAdmin
+```
+
+If a target has no `ResourceGovernance.Application` assignment, this creates it. If the assignment already exists, the value is updated to `TenancyAdmin`. Existing unrelated defined tags and all existing free-form tags are preserved.
+
+### 3. Create or reconcile the tag namespace and definition
+
+Skip this step if `ResourceGovernance.Application` already exists, is active, and accepts `TenancyAdmin`.
+
+Review [config/tag-namespaces.yaml](config/tag-namespaces.yaml) first. It contains the complete allowed `Application` enum, including `TenancyAdmin`.
+
+#### Linux: schema dry-run and create
+
+```bash
+TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
+
+# Dry-run: create missing namespace/key definitions
+./bin/namespace-manager \
+  --operation create \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --dry-run=true
+
+# Execute only after reviewing the generated namespace report
+./bin/namespace-manager \
+  --operation create \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+If `ResourceGovernance.Application` already exists but its enum does not include `TenancyAdmin`, reconcile the existing definition with `--operation update`:
+
+```bash
+./bin/namespace-manager \
+  --operation update \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --dry-run=true
+
+./bin/namespace-manager \
+  --operation update \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+The YAML validator list is authoritative during reconciliation. Include every enum value that must remain allowed.
+
+#### PowerShell: schema dry-run and reconciliation
+
+```powershell
+$TenancyOcid = 'ocid1.tenancy.oc1..replace_me'
+
+.\bin\namespace-manager.exe `
+  --operation update `
+  --namespace-file .\config\tag-namespaces.yaml `
+  --auth config_file `
+  --config-file "$HOME\.oci\config" `
+  --profile DEFAULT `
+  --dry-run=true
+
+.\bin\namespace-manager.exe `
+  --operation update `
+  --namespace-file .\config\tag-namespaces.yaml `
+  --auth config_file `
+  --config-file "$HOME\.oci\config" `
+  --profile DEFAULT `
+  --dry-run=false `
+  --execute `
+  --confirm-tenancy $TenancyOcid
+```
+
+### 4. Dry-run creating/applying the tag assignments
+
+#### Linux
 
 ```bash
 ./bin/compute-tag-manager \
   --operation update \
   --target-file config/targets-compute.txt \
-  --defined-tags-file config/defined-tags.txt \
-  --parallelism 8 \
-  --max-resources 100 \
-  --dry-run=true
+  --defined-tags-file config/defined-tags-create.txt \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
+  --dry-run=true \
+  --output-dir reports
 ```
 
-The tool authenticates, validates target regions/types, performs `GetInstance` for every exact OCID, and writes:
+#### PowerShell
+
+```powershell
+.\bin\compute-tag-manager.exe `
+  --operation update `
+  --target-file .\config\targets-compute.txt `
+  --defined-tags-file .\config\defined-tags-create.txt `
+  --auth config_file `
+  --config-file "$HOME\.oci\config" `
+  --profile DEFAULT `
+  --parallelism 3 `
+  --max-resources 3 `
+  --dry-run=true `
+  --output-dir .\reports
+```
+
+The tool validates every local line, confirms that all target regions are `READY` tenancy subscriptions, and calls `GetInstance` for exactly those three OCIDs. No Compute update is called during dry-run.
+
+The command prints a timestamped directory containing:
 
 ```text
 reports/compute-TIMESTAMP/changes.csv
@@ -235,9 +372,19 @@ reports/compute-TIMESTAMP/rollback.json
 reports/compute-TIMESTAMP/summary.json
 ```
 
-Review every row. Expected statuses are `planned` or `unchanged`. A failed GET or terminal resource produces `failed-preflight` and guarantees zero writes for that run.
+Review `changes.csv`:
 
-### 2. Apply
+- `planned`: the tag would be created or changed.
+- `unchanged`: the target already has the desired value.
+- `failed-preflight`: the entire run stops with zero mutations.
+
+Confirm that the report contains exactly the OCIDs from `targets-compute.txt`, and that `after_defined_tags_json` contains the desired assignment while retaining every unrelated tag.
+
+### 5. Execute creation/application of the tag assignments
+
+Use the same immutable input files that you reviewed during dry-run.
+
+#### Linux
 
 ```bash
 TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
@@ -245,29 +392,124 @@ TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
 ./bin/compute-tag-manager \
   --operation update \
   --target-file config/targets-compute.txt \
-  --defined-tags-file config/defined-tags.txt \
-  --parallelism 8 \
-  --max-resources 100 \
+  --defined-tags-file config/defined-tags-create.txt \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}" \
+  --output-dir reports
+```
+
+#### PowerShell
+
+```powershell
+$TenancyOcid = 'ocid1.tenancy.oc1..replace_me'
+
+.\bin\compute-tag-manager.exe `
+  --operation update `
+  --target-file .\config\targets-compute.txt `
+  --defined-tags-file .\config\defined-tags-create.txt `
+  --auth config_file `
+  --config-file "$HOME\.oci\config" `
+  --profile DEFAULT `
+  --parallelism 3 `
+  --max-resources 3 `
+  --dry-run=false `
+  --execute `
+  --confirm-tenancy $TenancyOcid `
+  --output-dir .\reports
+```
+
+Keep the `rollback.json` generated by this apply, not the earlier dry-run snapshot. The apply snapshot contains the complete defined and free-form tag maps immediately before the update requests.
+
+### 6. Update the tag value on the same Compute list
+
+To demonstrate an existing-assignment update, create `config/defined-tags-update.txt`:
+
+```text
+ResourceGovernance.Application=Security
+```
+
+Dry-run the value change:
+
+```bash
+./bin/compute-tag-manager \
+  --operation update \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags-update.txt \
+  --auth config_file \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
+  --dry-run=true
+```
+
+Execute after reviewing the new report:
+
+```bash
+./bin/compute-tag-manager \
+  --operation update \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags-update.txt \
+  --auth config_file \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
   --dry-run=false \
   --execute \
   --confirm-tenancy "${TENANCY_OCID}"
 ```
 
-Keep the `rollback.json` created by this apply run. It contains the complete pre-apply defined and free-form tag maps.
+This changes only `ResourceGovernance.Application`. It does not delete other keys in `ResourceGovernance`, other namespaces such as `Oracle-Tags`, or free-form tags.
 
-### 3. Verify
+Each successful apply has its own rollback file. Use the rollback file from the specific apply that you want to reverse.
 
-Inspect `changes.csv` and query each OCID using its report region. The `after_defined_tags_json` column must include:
+### 7. Verify the applied tags
+
+The apply report's `after_defined_tags_json` should contain the requested assignment, for example:
 
 ```json
-{"ResourceGovernance":{"Application":"TenancyAdmin"}}
+{
+  "ResourceGovernance": {
+    "Application": "TenancyAdmin"
+  }
+}
 ```
 
-Other namespaces, keys, and free-form tags should remain present.
+PowerShell report review:
 
-### 4. Dry-run rollback
+```powershell
+$Changes = '.\reports\compute-APPLY-TIMESTAMP\changes.csv'
 
-Rollback uses the exact resources stored in the apply snapshot; it does not accept `--target-file`:
+Import-Csv $Changes |
+  Select-Object ocid, region, compartment_ocid, status, error, after_defined_tags_json |
+  Format-List
+```
+
+Directly verify one instance with OCI CLI:
+
+```bash
+oci compute instance get \
+  --instance-id 'ocid1.instance.oc1.me-jeddah-1.replace_me' \
+  --region me-jeddah-1 \
+  --profile DEFAULT \
+  --query 'data."defined-tags".ResourceGovernance.Application' \
+  --raw-output
+```
+
+Expected output for the create/apply example:
+
+```text
+TenancyAdmin
+```
+
+### 8. Dry-run an exact rollback
+
+Choose the `rollback.json` from the actual apply you want to reverse:
 
 ```bash
 ROLLBACK='reports/compute-APPLY-TIMESTAMP/rollback.json'
@@ -275,21 +517,58 @@ ROLLBACK='reports/compute-APPLY-TIMESTAMP/rollback.json'
 ./bin/compute-tag-manager \
   --operation rollback \
   --rollback-file "${ROLLBACK}" \
-  --dry-run=true
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
+  --dry-run=true \
+  --output-dir reports
 ```
 
-### 5. Execute rollback
+Rollback does not accept `--target-file` or a tag-definition file. Its exact OCIDs, regions, resource types, and historical tag maps come from the selected rollback document.
+
+Review the rollback dry-run `changes.csv`. Because rollback restores complete historical maps, verify that it will not overwrite legitimate tag changes made by another actor after the original apply.
+
+### 9. Execute rollback
+
+#### Linux
 
 ```bash
 ./bin/compute-tag-manager \
   --operation rollback \
   --rollback-file "${ROLLBACK}" \
+  --auth config_file \
+  --config-file ~/.oci/config \
+  --profile DEFAULT \
+  --parallelism 3 \
+  --max-resources 3 \
   --dry-run=false \
   --execute \
-  --confirm-tenancy "${TENANCY_OCID}"
+  --confirm-tenancy "${TENANCY_OCID}" \
+  --output-dir reports
 ```
 
-Rollback restores complete historical tag maps. Review it carefully because it can overwrite tag changes made by another actor after the original apply. The rollback run creates another rollback snapshot, making the rollback itself reversible.
+#### PowerShell
+
+```powershell
+$Rollback = '.\reports\compute-APPLY-TIMESTAMP\rollback.json'
+
+.\bin\compute-tag-manager.exe `
+  --operation rollback `
+  --rollback-file $Rollback `
+  --auth config_file `
+  --config-file "$HOME\.oci\config" `
+  --profile DEFAULT `
+  --parallelism 3 `
+  --max-resources 3 `
+  --dry-run=false `
+  --execute `
+  --confirm-tenancy $TenancyOcid `
+  --output-dir .\reports
+```
+
+The rollback run first captures the current tags in a new rollback snapshot, making the rollback operation itself auditable and reversible. Verify the restored values using its `changes.csv` and direct OCI queries.
 
 ## Other resource managers
 
