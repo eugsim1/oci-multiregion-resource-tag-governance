@@ -1,0 +1,10 @@
+version: 1
+
+# Destructive manifest: only the exact tag key definitions listed below are
+# retired and deleted. The namespace and every unlisted definition remain.
+# Use exactly one namespace per run because OCI processes tag deletion through
+# an asynchronous work request that must finish before another deletion starts.
+tag_namespaces:
+  - name: ResourceGovernance
+    tags:
+      - Database

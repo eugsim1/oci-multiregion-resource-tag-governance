@@ -6,6 +6,7 @@
 /config/targets-*.txt
 !/config/targets-*.example.txt
 /config/defined-tags.txt
+/config/tag-definitions-delete.yaml
 *.exe
 *.log
 *.tmp

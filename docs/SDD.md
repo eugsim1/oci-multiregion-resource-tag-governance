@@ -2,7 +2,7 @@
 
 ## 1. Purpose and scope
 
-The suite reconciles or removes selected tags from exact, file-supplied OCI Compute instance, Autonomous Database, networking, and OKE cluster OCIDs. It also manages defined tag namespaces from YAML. Resource tools never use OCI Search or compartment discovery: they validate local target records and call the correct regional resource service directly.
+The suite reconciles or removes selected tags from exact, file-supplied OCI Compute instance, Autonomous Database, networking, and OKE cluster OCIDs. It also manages defined tag namespaces from YAML and can retire and delete explicitly selected tag definitions without deleting their namespace. Resource tools never use OCI Search or compartment discovery: they validate local target records and call the correct regional resource service directly.
 
 Out of scope: resource discovery, automatic resource creation/deletion, automatic tag-value selection, namespace rollback after cascade deletion, OKE node-pool tagging, waiting for asynchronous OKE work requests, and credential storage.
 
@@ -116,6 +116,8 @@ sequenceDiagram
 
 The namespace manager remains separate. It lists namespaces across the tenancy and loads full tag definitions. `create` creates missing namespaces/definitions. `update` reconciles descriptions, enum validators, retirement, cost tracking, and missing definitions. It does not retire unspecified definitions.
 
+`delete-tags` loads a separate destructive manifest containing exactly one namespace and one or more exact tag names. It refuses mixed present/missing selections, rejects concurrent `DELETING` definitions, retires active selections, waits for `INACTIVE`, and submits one `BulkDeleteTags` work request. Unlisted definitions and the namespace remain unchanged. Execution requires the standard write controls plus `--allow-tag-delete`.
+
 `delete` retires and requests `CascadeDeleteTagNamespace`. Execution requires the standard write controls plus `--allow-cascade-delete`. Namespace deletion is irreversible within this utility.
 
 ## 6. Concurrency model
@@ -142,6 +144,7 @@ The namespace manager remains separate. It lists namespaces across the tenancy a
 | Pre-write rollback | Durable JSON written before worker updates start |
 | Tag preservation | Merge/delete operates on complete authoritative current maps |
 | Optimistic concurrency | ETag `If-Match`, refresh, recompute, bounded retry |
+| Selected-definition delete guard | Dedicated one-namespace manifest, dry-run, explicit flag, tenancy confirmation, and work-request audit |
 | Cascade delete guard | Additional explicit flag and work-request audit |
 
 ## 8. Failure handling
@@ -170,7 +173,7 @@ Local parse/type/duplicate errors return before service calls. Region validation
 - A resource can change after preflight; ETags reduce but cannot eliminate every distributed race.
 - Rollback restores complete historical tag maps and can overwrite newer tag changes.
 - OKE update acceptance is asynchronous; the implementation does not poll its work request.
-- Namespace cascade deletion is not reversible and can take time to propagate.
+- Selected tag-definition deletion and namespace cascade deletion are not reversible and can take up to 48 hours to propagate across resources and regions.
 - Rollback restores tags only; it cannot recreate deleted tag definitions/namespaces or other settings.
 
 ## 12. Disclaimer

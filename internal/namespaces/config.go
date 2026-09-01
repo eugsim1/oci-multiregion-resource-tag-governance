@@ -15,6 +15,18 @@ type Config struct {
 	Namespaces []NamespaceSpec `yaml:"tag_namespaces" json:"tag_namespaces"`
 }
 
+// DeleteTagsConfig is intentionally separate from Config so a normal desired-state
+// namespace file cannot accidentally be interpreted as a destructive deletion list.
+type DeleteTagsConfig struct {
+	Version    int                       `yaml:"version" json:"version"`
+	Namespaces []DeleteTagsNamespaceSpec `yaml:"tag_namespaces" json:"tag_namespaces"`
+}
+
+type DeleteTagsNamespaceSpec struct {
+	Name string   `yaml:"name" json:"name"`
+	Tags []string `yaml:"tags" json:"tags"`
+}
+
 type NamespaceSpec struct {
 	Name            string    `yaml:"name" json:"name"`
 	Description     string    `yaml:"description" json:"description"`
@@ -40,11 +52,13 @@ type ExistingNamespace struct {
 }
 
 type ExistingTag struct {
+	ID             string   `json:"id,omitempty"`
 	Name           string   `json:"name"`
 	Description    string   `json:"description"`
 	EnumValues     []string `json:"enum_values"`
 	IsRetired      bool     `json:"is_retired"`
 	IsCostTracking bool     `json:"is_cost_tracking"`
+	LifecycleState string   `json:"lifecycle_state,omitempty"`
 }
 
 type Change struct {
@@ -52,6 +66,7 @@ type Change struct {
 	Operation    string             `json:"operation"`
 	DryRun       bool               `json:"dry_run"`
 	Resource     string             `json:"resource"`
+	TargetTags   []string           `json:"target_tags,omitempty"`
 	Status       string             `json:"status"`
 	WorkRequest  string             `json:"work_request_ocid,omitempty"`
 	Error        string             `json:"error,omitempty"`
@@ -70,6 +85,24 @@ func LoadConfig(path string) (Config, error) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&config); err != nil {
 		return config, fmt.Errorf("decode namespace file %s: %w", path, err)
+	}
+	if err := config.Validate(); err != nil {
+		return config, err
+	}
+	return config, nil
+}
+
+func LoadDeleteTagsConfig(path string) (DeleteTagsConfig, error) {
+	var config DeleteTagsConfig
+	file, err := os.Open(path)
+	if err != nil {
+		return config, fmt.Errorf("open tag deletion file %s: %w", path, err)
+	}
+	defer file.Close()
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil {
+		return config, fmt.Errorf("decode tag deletion file %s: %w", path, err)
 	}
 	if err := config.Validate(); err != nil {
 		return config, err
@@ -121,6 +154,34 @@ func (config Config) Validate() error {
 				values[value] = struct{}{}
 			}
 		}
+	}
+	return nil
+}
+
+func (config DeleteTagsConfig) Validate() error {
+	if config.Version != 1 {
+		return fmt.Errorf("tag deletion file version must be 1")
+	}
+	if len(config.Namespaces) != 1 {
+		return fmt.Errorf("tag deletion file must select exactly one namespace per run")
+	}
+	namespace := config.Namespaces[0]
+	if strings.TrimSpace(namespace.Name) == "" {
+		return fmt.Errorf("tag deletion namespace requires a name")
+	}
+	if len(namespace.Tags) == 0 {
+		return fmt.Errorf("tag deletion namespace %s requires at least one tag name", namespace.Name)
+	}
+	tags := map[string]struct{}{}
+	for _, tag := range namespace.Tags {
+		if strings.TrimSpace(tag) == "" {
+			return fmt.Errorf("tag deletion namespace %s contains an empty tag name", namespace.Name)
+		}
+		key := strings.ToLower(tag)
+		if _, found := tags[key]; found {
+			return fmt.Errorf("duplicate tag deletion target %s.%s", namespace.Name, tag)
+		}
+		tags[key] = struct{}{}
 	}
 	return nil
 }

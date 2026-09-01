@@ -1,0 +1,71 @@
+name: Test and release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Extract newest changelog section
+        id: changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(awk '/^## / { print substr($0, 4); exit }' CHANGELOG.md)"
+          if [[ -z "${version}" ]]; then
+            echo 'CHANGELOG.md has no release section' >&2
+            exit 1
+          fi
+          awk 'BEGIN { found=0 } /^## / { if (found) exit; found=1; next } found { print }' CHANGELOG.md > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            echo 'Newest CHANGELOG.md section has no release notes' >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create commit release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.changelog.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="commit-${GITHUB_SHA}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; nothing to do."
+            exit 0
+          fi
+          gh release create "${tag}" \
+            --target "${GITHUB_SHA}" \
+            --title "${RELEASE_VERSION}" \
+            --notes-file release-notes.md

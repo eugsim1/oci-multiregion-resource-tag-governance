@@ -13,15 +13,17 @@ import (
 )
 
 func RunNamespace(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	var operation, namespaceFile, authMode, configFile, profile, region string
+	var operation, namespaceFile, deleteTagsFile, authMode, configFile, profile, region string
 	var confirmTenancy, outputDirectory string
-	var dryRun, execute, allowCascade bool
+	var dryRun, execute, allowTagDelete, allowCascade bool
 	set := flag.NewFlagSet("namespace-manager", flag.ContinueOnError)
 	set.SetOutput(stderr)
-	set.StringVar(&operation, "operation", "create", "create, update, or delete")
+	set.StringVar(&operation, "operation", "create", "create, update, delete-tags, or delete")
 	set.StringVar(&namespaceFile, "namespace-file", "config/tag-namespaces.yaml", "namespace YAML file")
+	set.StringVar(&deleteTagsFile, "delete-tags-file", "config/tag-definitions-delete.example.yaml", "destructive selected-tag deletion YAML file")
 	set.BoolVar(&dryRun, "dry-run", true, "plan and report without changing OCI")
 	set.BoolVar(&execute, "execute", false, "required together with --dry-run=false")
+	set.BoolVar(&allowTagDelete, "allow-tag-delete", false, "required for selected tag definition deletion")
 	set.BoolVar(&allowCascade, "allow-cascade-delete", false, "required for namespace deletion")
 	set.StringVar(&confirmTenancy, "confirm-tenancy", "", "authenticated tenancy OCID; required for execution")
 	set.StringVar(&authMode, "auth", "config_file", "config_file or instance_principal")
@@ -35,8 +37,8 @@ func RunNamespace(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if set.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(set.Args(), " "))
 	}
-	if operation != "create" && operation != "update" && operation != "delete" {
-		return fmt.Errorf("--operation must be create, update, or delete")
+	if operation != "create" && operation != "update" && operation != "delete-tags" && operation != "delete" {
+		return fmt.Errorf("--operation must be create, update, delete-tags, or delete")
 	}
 	if !dryRun && !execute {
 		return fmt.Errorf("execution requires both --dry-run=false and --execute")
@@ -47,8 +49,18 @@ func RunNamespace(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if operation == "delete" && !dryRun && !allowCascade {
 		return fmt.Errorf("namespace deletion requires --allow-cascade-delete")
 	}
+	if operation == "delete-tags" && !dryRun && !allowTagDelete {
+		return fmt.Errorf("tag definition deletion requires --allow-tag-delete")
+	}
 
-	config, err := namespaces.LoadConfig(namespaceFile)
+	var config namespaces.Config
+	var deleteConfig namespaces.DeleteTagsConfig
+	var err error
+	if operation == "delete-tags" {
+		deleteConfig, err = namespaces.LoadDeleteTagsConfig(deleteTagsFile)
+	} else {
+		config, err = namespaces.LoadConfig(namespaceFile)
+	}
 	if err != nil {
 		return err
 	}
@@ -62,9 +74,18 @@ func RunNamespace(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return fmt.Errorf("--confirm-tenancy must exactly match the authenticated tenancy OCID %s", runtime.TenancyOCID())
 	}
 	started := time.Now().UTC()
-	changes, applyErr := namespaces.Apply(ctx, namespaces.NewOCIAPI(runtime), config, namespaces.ApplyOptions{
-		Operation: operation, DryRun: dryRun, TenancyOCID: runtime.TenancyOCID(), AllowCascadeDelete: allowCascade,
-	})
+	options := namespaces.ApplyOptions{
+		Operation: operation, DryRun: dryRun, TenancyOCID: runtime.TenancyOCID(),
+		AllowTagDelete: allowTagDelete, AllowCascadeDelete: allowCascade,
+	}
+	api := namespaces.NewOCIAPI(runtime)
+	var changes []namespaces.Change
+	var applyErr error
+	if operation == "delete-tags" {
+		changes, applyErr = namespaces.ApplyTagDeletions(ctx, api, deleteConfig, options)
+	} else {
+		changes, applyErr = namespaces.Apply(ctx, api, config, options)
+	}
 	paths, reportErr := namespaces.WriteReports(outputDirectory, started, namespaces.ReportDocument{
 		Version: 1, StartedAt: started, CompletedAt: time.Now().UTC(), TenancyOCID: runtime.TenancyOCID(),
 		Operation: operation, DryRun: dryRun, Changes: changes,
@@ -72,7 +93,7 @@ func RunNamespace(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if reportErr != nil {
 		return reportErr
 	}
-	fmt.Fprintf(stdout, "Operation: %s\nDry run: %t\nNamespaces: %d\nCSV report: %s\nJSON report: %s\n",
+	fmt.Fprintf(stdout, "Operation: %s\nDry run: %t\nChanges: %d\nCSV report: %s\nJSON report: %s\n",
 		operation, dryRun, len(changes), paths.CSV, paths.JSON)
 	return applyErr
 }

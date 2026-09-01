@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -66,7 +67,7 @@ func writeNamespaceCSV(path string, changes []Change) error {
 	writer := csv.NewWriter(file)
 	if err := writer.Write([]string{
 		"timestamp_utc", "operation", "dry_run", "namespace", "status",
-		"work_request_ocid", "error", "before_json", "after_json",
+		"target_tags", "work_request_ocid", "error", "before_json", "after_json",
 	}); err != nil {
 		file.Close()
 		return err
@@ -75,7 +76,8 @@ func writeNamespaceCSV(path string, changes []Change) error {
 		if err := writer.Write([]string{
 			change.TimestampUTC.Format(time.RFC3339Nano), change.Operation,
 			strconv.FormatBool(change.DryRun), change.Resource, change.Status,
-			change.WorkRequest, change.Error, asJSON(change.Before), asJSON(change.After),
+			strings.Join(change.TargetTags, ";"), change.WorkRequest, change.Error,
+			asJSON(change.Before), asJSON(change.After),
 		}); err != nil {
 			file.Close()
 			return err

@@ -6,7 +6,7 @@ The five independent binaries are:
 
 | Binary | Scope |
 |---|---|
-| `namespace-manager` | Create/reconcile or cascade-delete defined tag namespaces and enum-valued tag definitions from YAML |
+| `namespace-manager` | Create/reconcile definitions, delete selected definitions, or cascade-delete complete defined-tag namespaces |
 | `compute-tag-manager` | Compute instances (`instance`) |
 | `adb-tag-manager` | Autonomous Databases (`autonomousdatabase`) |
 | `network-tag-manager` | VCNs, subnets, security lists, and NSGs |
@@ -36,7 +36,7 @@ flowchart LR
 
 The editable diagram is [docs/architecture/oci-architecture.drawio](docs/architecture/oci-architecture.drawio), with a rendered copy at [docs/architecture/oci-architecture.png](docs/architecture/oci-architecture.png). The detailed design is in [docs/SDD.md](docs/SDD.md).
 
-The local source path used to prepare this release, together with its portability, security, and Oracle disclaimers, is recorded in [CURRENT_CODE_DIRECTORY.md](CURRENT_CODE_DIRECTORY.md).
+The sanitized local source path used to prepare this release is recorded in [location.md](location.md).
 
 ## Target file format
 
@@ -171,11 +171,240 @@ Allow group ResourceTagOperators to manage autonomous-database-family in compart
 Allow group ResourceTagOperators to manage virtual-network-family in compartment NetworkCompartment
 Allow group ResourceTagOperators to manage cluster-family in compartment OKECompartment
 
-# Required only for namespace create/update/delete:
+# Required only for namespace create/update, selected tag-definition deletion, or namespace deletion:
 Allow group ResourceTagOperators to manage tag-namespaces in tenancy
 ```
 
 For instance principals, replace `group ResourceTagOperators` with `dynamic-group ResourceTagRunners`.
+
+## Complete tag-management scenario guide
+
+All examples default to dry-run unless they explicitly contain all three execution guards: `--dry-run=false`, `--execute`, and `--confirm-tenancy`. Destructive schema operations require one additional operation-specific guard.
+
+Set the authenticated tenancy OCID once for the execution examples:
+
+```bash
+TENANCY_OCID='ocid1.tenancy.oc1..replace_me'
+```
+
+### Scenario 1: create missing namespaces and tag definitions
+
+Edit [config/tag-namespaces.yaml](config/tag-namespaces.yaml) so it contains the complete desired enum values for every listed definition. `create` creates only missing namespaces or definitions; it does not rewrite an existing definition.
+
+```bash
+# Dry-run
+./bin/namespace-manager \
+  --operation create \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute after reviewing the namespace report
+./bin/namespace-manager \
+  --operation create \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+### Scenario 2: reconcile descriptions, enum values, cost tracking, or retired definitions
+
+`update` creates missing definitions, updates every definition listed in the YAML, and reactivates listed retired definitions. Definitions omitted from the YAML remain untouched. For an enum-valued tag, the YAML list is the complete replacement validator, so retain every allowed value that must continue to work.
+
+```bash
+# Dry-run
+./bin/namespace-manager \
+  --operation update \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute
+./bin/namespace-manager \
+  --operation update \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+### Scenario 3: create or update tag assignments on resources
+
+There is no separate resource-assignment `create` operation. `update` adds a missing assignment or changes its value and preserves every unlisted defined or free-form tag.
+
+```bash
+# Dry-run against exact Compute OCIDs
+./bin/compute-tag-manager \
+  --operation update \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags.txt \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute
+./bin/compute-tag-manager \
+  --operation update \
+  --target-file config/targets-compute.txt \
+  --defined-tags-file config/defined-tags.txt \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+Use the same command shape with `adb-tag-manager`, `network-tag-manager`, or `oke-tag-manager` and that manager's exact target file.
+
+### Scenario 4: remove selected assignments from selected resources
+
+Edit only the `delete` section of [config/tag-operation.example.yaml](config/tag-operation.example.yaml). This operation removes the listed assignments from the exact resource OCIDs; it does not delete their tag definitions.
+
+```bash
+# Dry-run
+./bin/compute-tag-manager \
+  --operation delete \
+  --target-file config/targets-compute.txt \
+  --tag-file config/tag-operation.example.yaml \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute
+./bin/compute-tag-manager \
+  --operation delete \
+  --target-file config/targets-compute.txt \
+  --tag-file config/tag-operation.example.yaml \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+### Scenario 5: roll back a resource assignment operation
+
+Use the exact `rollback.json` generated before the original update or resource-assignment deletion:
+
+```bash
+# Dry-run
+./bin/compute-tag-manager \
+  --operation rollback \
+  --rollback-file reports/compute-TIMESTAMP/rollback.json \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute
+./bin/compute-tag-manager \
+  --operation rollback \
+  --rollback-file reports/compute-TIMESTAMP/rollback.json \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+Rollback restores complete historical resource tag maps. It cannot recreate a deleted tag definition or namespace.
+
+### Scenario 6: delete selected tag definitions but keep the namespace
+
+Copy and edit the dedicated destructive manifest. It accepts exactly one namespace per run and one or more exact tag key names:
+
+```bash
+cp config/tag-definitions-delete.example.yaml config/tag-definitions-delete.yaml
+chmod 600 config/tag-definitions-delete.yaml
+```
+
+```yaml
+version: 1
+tag_namespaces:
+  - name: ResourceGovernance
+    tags:
+      - Database
+      - Application
+```
+
+Run the required dry-run:
+
+```bash
+./bin/namespace-manager \
+  --operation delete-tags \
+  --delete-tags-file config/tag-definitions-delete.yaml \
+  --auth config_file \
+  --profile DEFAULT
+```
+
+Review `target_tags`, `before_json`, and `after_json` in the generated namespace report. Then execute with the additional destructive guard:
+
+```bash
+./bin/namespace-manager \
+  --operation delete-tags \
+  --delete-tags-file config/tag-definitions-delete.yaml \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --allow-tag-delete \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+The manager resolves each exact definition, retires active definitions, waits for them to reach `INACTIVE`, and submits one OCI `BulkDeleteTags` work request. The namespace and every unlisted definition are preserved. If all requested definitions are already absent, the result is `unchanged`; a mixture of present and missing targets fails before mutation to prevent a partial or mistyped selection.
+
+Deletion is tenancy-wide and irreversible: OCI removes the selected tags from every resource, cost-tracking and dynamic-group behavior changes immediately, and completion can take up to 48 hours. Do not start another selected-tag or cascade deletion until the work request completes. Read the work-request OCID from `changes.csv` or `details.json`, then monitor it with:
+
+```bash
+WORK_REQUEST_OCID='<copy work_request_ocid from the namespace report>'
+
+oci iam work-request get \
+  --work-request-id "${WORK_REQUEST_OCID}" \
+  --profile DEFAULT
+```
+
+### Scenario 7: delete an entire tag namespace
+
+This is broader than `delete-tags`. It retires and cascade-deletes the namespace, all definitions inside it, and all corresponding assignments across the tenancy.
+
+```bash
+# Required dry-run
+./bin/namespace-manager \
+  --operation delete \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT
+
+# Execute only after reviewing the complete namespace contents
+./bin/namespace-manager \
+  --operation delete \
+  --namespace-file config/tag-namespaces.yaml \
+  --auth config_file \
+  --profile DEFAULT \
+  --dry-run=false \
+  --execute \
+  --allow-cascade-delete \
+  --confirm-tenancy "${TENANCY_OCID}"
+```
+
+The cascade operation is asynchronous and irreversible. Wait for any previous tag-deletion work request to finish first.
+
+### Scenario 8: verify current definitions and resource assignments
+
+```bash
+NAMESPACE_OCID='ocid1.tagnamespace.oc1..replace_me'
+
+oci iam tag list \
+  --tag-namespace-id "${NAMESPACE_OCID}" \
+  --all \
+  --profile DEFAULT
+
+oci compute instance get \
+  --instance-id 'ocid1.instance.oc1.eu-frankfurt-1.replace_me' \
+  --query 'data."defined-tags"' \
+  --profile DEFAULT
+```
 
 ## Optional: reconcile `TenancyAdmin` into the tag definition
 
@@ -625,6 +854,25 @@ summary.json     timing, target file, regions, counts, and report paths
 
 The CSV includes timestamp, operation, dry-run flag, resource type, OCID, display name, region, actual compartment, status/error, and JSON tag maps before and after.
 
+Each namespace run creates `reports/namespace-TIMESTAMP/changes.csv` and `details.json`. For `delete-tags`, both reports record the exact target tag names, predicted lifecycle changes, status, error details, and the asynchronous OCI work-request OCID.
+
+## Namespace flags
+
+| Flag | Meaning |
+|---|---|
+| `--operation` | `create`, `update`, `delete-tags`, or `delete` |
+| `--namespace-file` | Desired-state YAML for create/update or the namespace allow-list for cascade deletion |
+| `--delete-tags-file` | Dedicated destructive YAML containing exactly one namespace and selected tag key names |
+| `--dry-run` | Defaults to `true` |
+| `--execute` | Required for every real change |
+| `--allow-tag-delete` | Additional guard required by real `delete-tags` execution |
+| `--allow-cascade-delete` | Additional guard required by complete namespace deletion |
+| `--confirm-tenancy` | Exact authenticated tenancy OCID required for real changes |
+| `--auth` | `config_file` or `instance_principal` |
+| `--config-file` / `--profile` | API-key configuration selection |
+| `--region` | Bootstrap region override; tag namespace calls use the tenancy home region |
+| `--output-dir` | Report root, default `reports` |
+
 ## Resource flags
 
 | Flag | Meaning |
@@ -656,6 +904,8 @@ Run any binary with `--help` for the authoritative list.
 - `--max-resources` protects against an unexpectedly large input file.
 - Keep target, report, and rollback files private.
 - OKE update acceptance is asynchronous; `updated` means OCI accepted the request.
+- `delete-tags` retains the namespace but permanently deletes the selected definitions and removes their assignments tenancy-wide through an asynchronous work request.
+- `delete-tags` accepts one namespace per run so all selected definitions use one OCI bulk-deletion request.
 - Namespace cascade deletion remains tenancy-wide and cannot be reversed by resource rollback.
 
 ## Development
@@ -671,6 +921,9 @@ The module pins OCI Go SDK `v65.117.1`; review and test SDK upgrades before depl
 ## Official references
 
 - [Managing tags and tag namespaces](https://docs.oracle.com/en-us/iaas/Content/Tagging/Tasks/managingtagsandtagnamespaces.htm)
+- [Deleting selected tag key definitions](https://docs.oracle.com/en-us/iaas/Content/Tagging/Tasks/managingtagsandtagnamespaces_topic-To_delete_a_tag_key_definition.htm)
+- [OCI CLI bulk tag-definition deletion](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/iam/tag/bulk-delete.html)
+- [OCI IAM work-request status](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/iam/work-request/get.html)
 - [Updating a tag for a single resource](https://docs.oracle.com/en-us/iaas/Content/General/Tasks/resourcetags-updating-tags-single-resource.htm)
 - [OCI Compute instance update CLI](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/compute/instance/update.html)
 - [OCI Go SDK OKE UpdateCluster example](https://docs.oracle.com/en-us/iaas/tools/go-sdk-examples/latest/containerengine/UpdateCluster.go.html)

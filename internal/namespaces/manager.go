@@ -12,6 +12,7 @@ type ApplyOptions struct {
 	Operation          string
 	DryRun             bool
 	TenancyOCID        string
+	AllowTagDelete     bool
 	AllowCascadeDelete bool
 }
 

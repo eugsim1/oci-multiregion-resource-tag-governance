@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	ociruntime "github.com/eugsim1/oci-multiregion-resource-tag-governance/internal/oci"
 	"github.com/oracle/oci-go-sdk/v65/common"
@@ -16,6 +17,7 @@ type API interface {
 	UpdateNamespace(ctx context.Context, current ExistingNamespace, spec NamespaceSpec) error
 	CreateTag(ctx context.Context, namespaceID string, spec TagSpec) error
 	UpdateTag(ctx context.Context, namespaceID string, current ExistingTag, spec TagSpec) error
+	DeleteTags(ctx context.Context, namespaceID string, tags []ExistingTag) (string, error)
 	CascadeDelete(ctx context.Context, namespaceID string) (string, error)
 }
 
@@ -155,6 +157,87 @@ func (api *OCIAPI) UpdateTag(
 	return nil
 }
 
+func (api *OCIAPI) DeleteTags(
+	ctx context.Context,
+	namespaceID string,
+	tags []ExistingTag,
+) (string, error) {
+	client := api.runtime.IdentityClient()
+	definitionIDs := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if tag.ID == "" {
+			return "", fmt.Errorf("tag definition %s has no OCID", tag.Name)
+		}
+		if strings.EqualFold(tag.LifecycleState, "DELETING") || strings.EqualFold(tag.LifecycleState, "DELETED") {
+			return "", fmt.Errorf("tag definition %s is already %s", tag.Name, tag.LifecycleState)
+		}
+		if !tag.IsRetired || !strings.EqualFold(tag.LifecycleState, "INACTIVE") {
+			response, err := client.UpdateTag(ctx, identity.UpdateTagRequest{
+				TagNamespaceId: common.String(namespaceID),
+				TagName:        common.String(tag.Name),
+				UpdateTagDetails: identity.UpdateTagDetails{
+					IsRetired: common.Bool(true),
+				},
+			})
+			if err != nil {
+				return "", fmt.Errorf("retire tag definition %s: %w", tag.Name, err)
+			}
+			if !strings.EqualFold(string(response.LifecycleState), "INACTIVE") {
+				if err := waitForTagInactive(ctx, client, namespaceID, tag.Name); err != nil {
+					return "", err
+				}
+			}
+		}
+		definitionIDs = append(definitionIDs, tag.ID)
+	}
+	response, err := client.BulkDeleteTags(ctx, identity.BulkDeleteTagsRequest{
+		BulkDeleteTagsDetails: identity.BulkDeleteTagsDetails{
+			TagDefinitionIds: definitionIDs,
+		},
+		OpcRetryToken: common.String(common.RetryToken()),
+	})
+	if err != nil {
+		return "", fmt.Errorf("bulk-delete %d tag definition(s): %w", len(definitionIDs), err)
+	}
+	return text(response.OpcWorkRequestId), nil
+}
+
+func waitForTagInactive(
+	ctx context.Context,
+	client *identity.IdentityClient,
+	namespaceID string,
+	tagName string,
+) error {
+	const retirementTimeout = 5 * time.Minute
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	timer := time.NewTimer(retirementTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for tag definition %s retirement: %w", tagName, ctx.Err())
+		case <-timer.C:
+			return fmt.Errorf("tag definition %s did not reach INACTIVE within %s", tagName, retirementTimeout)
+		case <-ticker.C:
+			response, err := client.GetTag(ctx, identity.GetTagRequest{
+				TagNamespaceId: common.String(namespaceID),
+				TagName:        common.String(tagName),
+			})
+			if err != nil {
+				return fmt.Errorf("check retirement of tag definition %s: %w", tagName, err)
+			}
+			if strings.EqualFold(string(response.LifecycleState), "INACTIVE") {
+				return nil
+			}
+			if strings.EqualFold(string(response.LifecycleState), "DELETING") ||
+				strings.EqualFold(string(response.LifecycleState), "DELETED") {
+				return fmt.Errorf("tag definition %s unexpectedly reached %s while waiting for INACTIVE", tagName, response.LifecycleState)
+			}
+		}
+	}
+}
+
 func (api *OCIAPI) CascadeDelete(ctx context.Context, namespaceID string) (string, error) {
 	client := api.runtime.IdentityClient()
 	_, err := client.UpdateTagNamespace(ctx, identity.UpdateTagNamespaceRequest{
@@ -201,11 +284,13 @@ func (api *OCIAPI) listTags(ctx context.Context, namespaceID string) ([]Existing
 				return nil, fmt.Errorf("get tag %s: %w", name, err)
 			}
 			result = append(result, ExistingTag{
+				ID:             text(detail.Id),
 				Name:           name,
 				Description:    text(detail.Description),
 				EnumValues:     enumValues(detail.Validator),
 				IsRetired:      boolean(detail.IsRetired),
 				IsCostTracking: boolean(detail.IsCostTracking),
+				LifecycleState: string(detail.LifecycleState),
 			})
 		}
 		page = text(response.OpcNextPage)
